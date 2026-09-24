@@ -1,0 +1,10 @@
+{
+    "interactive-shell": {
+        "command": "node",
+        "args": ["dist/src/server.js"],
+        "cwd": "C:\\1temp\\interactive-shell-mcp",
+        "env": {},
+        "enabled": false,
+        "description": "交互式 Shell MCP Server - 支持 PTY 会话和 TUI 应用"
+    }
+}

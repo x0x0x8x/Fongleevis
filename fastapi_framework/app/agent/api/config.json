@@ -1,0 +1,214 @@
+{
+  "ai_router": {
+    "gateway": {
+      "timeout": 600,
+      "connect_timeout": 30,
+      "read_timeout": 300,
+      "max_retries": 50,
+      "retry_delays": [
+        1,
+        2,
+        4
+      ],
+      "max_wait_seconds": 30,
+      "fake_streaming": false,
+      "log_requests": true,
+      "log_responses": true,
+      "log_system_prompt": false,
+      "log_level": "full",
+      "persist_chunks": false,
+      "debug": false
+    },
+    "rate_limiter": {
+      "default_max_requests_per_minute": 38,
+      "window_size": 60
+    },
+    "defaults": {
+      "reasoning_effort": "low",
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "max_tokens": 32768,
+      "thinking_level": "low",
+      "enable_thinking": false
+    },
+    "auth": {
+      "bearer_nvidia": "YOUR_NVIDIA_API_KEY",
+      "bearer_SenseNova": "YOUR_SENSENOVA_API_KEY",
+      "bearer_minimax": "YOUR_MINIMAX_API_KEY",
+      "bearer_deepseek": "YOUR_DEEPSEEK_API_KEY",
+      "bearer_anthropic": "YOUR_ANTHROPIC_API_KEY"
+    },
+    "models": {
+      "deepseek-v4-flash": {
+        "provider": "deepseek",
+        "api_type": "chat_completions",
+        "base_url": "https://api.deepseek.com/v1/chat/completions",
+        "model": "deepseek-v4-flash",
+        "auth": "deepseek1",
+        "supports_thinking": true,
+        "supports_tools": true,
+        "supports_streaming": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "reasoning_effort": "minimal",
+          "enabled": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        },
+        "extra_body": {}
+      },
+      "local-model": {
+        "provider": "llama",
+        "api_type": "chat_completions",
+        "base_url": "http://192.168.0.21:8080/v1/chat/completions",
+        "model": "gemma-4-26B-A4B-it-Q8_0",
+        "supports_thinking": true,
+        "supports_tools": true,
+        "supports_streaming": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        },
+        "extra_body": {}
+      },
+      "GLM-4.7-Flash": {
+        "api_type": "chat_completions",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+        "model": "GLM-4.7-Flash",
+        "auth": "bigmodel",
+        "supports_thinking": true,
+        "supports_tools": true,
+        "supports_streaming": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        },
+        "extra_body": {}
+      },
+      "gpt-4.1-mini": {
+        "api_type": "chat_completions",
+        "base_url": "https://api.chatanywhere.tech/v1/chat/completions",
+        "model": "gpt-4.1-mini",
+        "auth": "chatanywhere",
+        "supports_thinking": true,
+        "supports_tools": true,
+        "supports_streaming": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        }
+      },
+      "deepseek-flash": {
+        "api_type": "chat_completions",
+        "base_url": "https://api.deepseek.com/v1/chat/completions",
+        "model": "deepseek-flash",
+        "auth": "deepseek1",
+        "supports_thinking": true,
+        "supports_tools": true,
+        "supports_streaming": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        }
+      }
+    },
+    "logging": {
+      "persist_to_disk": true,
+      "persist_path": "C:\\1temp\\log"
+    }
+  },
+  "agent": {
+    "root": {
+      "default_root_dir": "./agentspace",
+      "default_workspace_dir": "C:/1temp"
+    },
+    "memory": {
+      "model_cache_dir": "C:\\1temp"
+    },
+    "shell": {
+      "default_work_dir_test": "cd c:\\",
+      "default_work_dir_main": "cd c:\\"
+    },
+    "executor": {
+      "max_retries": 10,
+      "max_verify_retries": 100,
+      "max_tool_iterations": 50,
+      "persist_size_threshold": 16384,
+      "min_compression_ratio": 0.3,
+      "history_compression_enabled": true,
+      "history_compression_threshold_token": 768000
+    },
+    "planner": {
+      "max_depth": 20,
+      "max_replan_limit": 10,
+      "max_work_loop_retry_cnt": 3,
+      "max_error_retry_cnt": 3
+    },
+    "defaults": {
+      "model": "deepseek-flash",
+      "thinking": true,
+      "temperature": 0.7,
+      "max_tokens": 393216,
+      "top_p": 0.95,
+      "context_max_length": 1024000
+    },
+    "safety": {
+      "enable": false,
+      "verify_timeout": 300,
+      "restricted_path": "",
+      "readonly_path": "C:\\my\\workspace",
+      "work_space_path": "",
+      "user_safety_config": ""
+    },
+    "logging": {
+      "level": "full",
+      "enable_thinking_log": true,
+      "goal_orchestrator_log_path": "C:\\1temp\\log"
+    }
+  },
+  "other_module": {
+    "some_config": "value"
+  }
+}
