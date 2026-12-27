@@ -5,8 +5,8 @@ agent_config.py
 
 import json
 import os
-import sys
 import re
+import sys
 import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union, Tuple
@@ -19,6 +19,50 @@ SYSTEM_TYPE = os.name
 IS_WINDOWS = SYSTEM_TYPE == "nt"
 IS_LINUX = SYSTEM_TYPE == "posix" and sys.platform != "darwin"
 IS_MACOS = sys.platform == "darwin"
+
+# =========================================================
+# 跨平台路径解析
+# =========================================================
+
+# 项目根目录：app/agent/api/agent_config.py → 向上 4 级 = fastapi_framework
+PROJECT_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+)
+if not os.path.isdir(os.path.join(PROJECT_ROOT, "app")):
+    PROJECT_ROOT = _CURRENT_DIR
+
+# Windows 绝对路径（盘符 E:\... / E:/... 或 UNC \\server\...）
+_WIN_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def is_foreign_windows_path(value: Any) -> bool:
+    """非 Windows 系统上遇到 Windows 绝对路径（配置从 Windows 迁移而来）时返回 True。"""
+    if IS_WINDOWS or not isinstance(value, str):
+        return False
+    text = value.strip()
+    return bool(text) and bool(_WIN_ABS_PATH_RE.match(text))
+
+
+def resolve_platform_path(raw: Any, fallback: Optional[str] = None,
+                          base: Optional[str] = None) -> Optional[str]:
+    """跨平台解析配置里的本地路径。
+
+    - Windows 上原样解析（相对路径按 base，默认项目根）；
+    - Linux / macOS 上忽略 Windows 盘符或 UNC 绝对路径并回退 fallback，
+      避免把 `E:\\...` / `H:\\...` 当相对路径在当前目录建出怪异目录；
+    - `~` 展开；空值使用 fallback；fallback 也为空则返回 None。
+    """
+    text = raw.strip() if isinstance(raw, str) else ""
+    if is_foreign_windows_path(text):
+        text = ""
+    if not text:
+        text = fallback.strip() if isinstance(fallback, str) else ""
+    if not text:
+        return None
+    path_obj = Path(text).expanduser()
+    if not path_obj.is_absolute():
+        path_obj = Path(base or PROJECT_ROOT) / path_obj
+    return str(path_obj)
 
 # =========================================================
 # 配置文件路径（模块加载时计算一次，后续复用）
@@ -142,11 +186,10 @@ _DEFAULT_CONFIG = '''{
       "thinking": true,
       "temperature": 0.7,
       "max_tokens": 4096,
-      "top_p": 0.95
+      "top_p": 0.95,
+      "safe_verify_timeout": 600
     },
-    "safety": {
-      "verify_timeout": 300
-    },
+    "safety": {},
     "logging": {
       "level": "INFO",
       "enable_thinking_log": true
@@ -190,7 +233,6 @@ DEFAULT_THINKING = None
 DEFAULT_TEMPERATURE = None
 DEFAULT_MAX_TOKENS = None
 DEFAULT_TOP_P = None
-SAFE_VERIFY_TIMEOUT = None
 LOG_LEVEL = None
 ENABLE_THINKING_LOG = None
 
@@ -682,7 +724,7 @@ def _init_legacy_config():
     global EXECUTOR_RETRY_CNT_MAX, VERIFY_CNT_MAX, MAX_TOOL_ITERATIONS, PERSIST_SIZE_THRESHOLD
     global MAX_DEPTH, MAX_REPLAN_LIMIT
     global DEFAULT_MODEL, DEFAULT_THINKING, DEFAULT_TEMPERATURE, DEFAULT_MAX_TOKENS, DEFAULT_TOP_P
-    global SAFE_VERIFY_TIMEOUT, LOG_LEVEL, ENABLE_THINKING_LOG
+    global LOG_LEVEL, ENABLE_THINKING_LOG
 
     full_config = _get_full_config()
     agent_config = full_config.get("agent", {})
@@ -695,11 +737,11 @@ def _init_legacy_config():
     _default_workspace_dir = root_config.get("default_workspace_dir", "")
     DEFAULT_ROOT_DIR = get_config(
         "agent.root.default_root_dir",
-        "C:\\agentspace" if IS_WINDOWS else "/mnt/win_h/MoveDisk/tmp2"
+        "./agentspace"
     )
     DEFAULT_WORKSPACE_DIR = get_config(
         "agent.root.default_workspace_dir",
-        "C:\\1temp" if IS_WINDOWS else "/mnt/win_h/MoveDisk/tmp2"
+        "./temp"
     )
     ROOT_DIR = Path(os.environ.get("MYAGENT_DATA_DIR", DEFAULT_ROOT_DIR))
     TOOLS_DIR = ROOT_DIR / "tools"
@@ -708,7 +750,7 @@ def _init_legacy_config():
 
     # 执行器配置
     executor_config = agent_config.get("executor", {})
-    EXECUTOR_RETRY_CNT_MAX = executor_config.get("max_retries", 10)
+    EXECUTOR_RETRY_CNT_MAX = executor_config.get("max_retries", 5)
     VERIFY_CNT_MAX = executor_config.get("max_verify_retries", 3)
     MAX_TOOL_ITERATIONS = executor_config.get("max_tool_iterations", 50)
     PERSIST_SIZE_THRESHOLD = executor_config.get("persist_size_threshold", 16 * 1024)
@@ -726,10 +768,6 @@ def _init_legacy_config():
     DEFAULT_MAX_TOKENS = defaults_config.get("max_tokens", 4096)
     DEFAULT_TOP_P = defaults_config.get("top_p", 0.95)
 
-    # 安全配置
-    safety_config = agent_config.get("safety", {})
-    SAFE_VERIFY_TIMEOUT = safety_config.get("verify_timeout", 300)
-
     # 日志配置
     log_config = agent_config.get("logging", {})
     LOG_LEVEL = log_config.get("level", "INFO")
@@ -739,7 +777,7 @@ def _init_legacy_config():
     for d in [TOOLS_DIR, CONVERSATIONS_DIR, LOGS_DIR]:
         d.mkdir(parents=True, exist_ok=True)
 
-    def_work_dir = get_config("agent.root.default_workspace_dir") or "暂无"
+    def_work_dir = resolve_platform_path(get_config("agent.root.default_workspace_dir"), fallback="") or "暂无"
     print(f"默认工作目录: {def_work_dir}")
 
 # 初始化
