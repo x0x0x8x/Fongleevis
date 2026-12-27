@@ -996,6 +996,114 @@ class GlobalContextAndExecutionSafetyTest(unittest.TestCase):
         self.assertNotIn("执行短路", str(item.get("content") or ""))
 
 
+class FrontendQueuedBatchTest(unittest.TestCase):
+    """排队任务由前端持有：任务结束后作为独立新 /agent/chat 提交，
+    后端在请求开头仲裁合并为 1 个任务，剩余条目不执行、通过 queued_plan 打回前端继续排队。"""
+
+    class _FakeSpace:
+        def __init__(self):
+            self.saved = []
+
+        def append_batch(self, records):
+            self.saved.extend(records or [])
+
+        def append(self, **kwargs):
+            self.saved.append(kwargs)
+
+    def _make_session(self):
+        from pathlib import Path
+        from app.agent.api.session import session as session_mod
+
+        tmp_dir = tempfile.mkdtemp(prefix="queued_batch_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        s = session_mod.Session("test_queued_batch", Path(tmp_dir), memory_space=self._FakeSpace())
+        s._new_task_id = lambda: 1
+        return session_mod, s
+
+    @staticmethod
+    def _parse_events(chunks):
+        events = []
+        for chunk in chunks:
+            for line in str(chunk).splitlines():
+                line = line.strip()
+                if line.startswith("data: "):
+                    try:
+                        events.append(json.loads(line[6:]))
+                    except Exception:
+                        pass
+        return events
+
+    def test_queued_batch_runs_one_task_and_returns_remaining(self):
+        session_mod, s = self._make_session()
+        state = {"calls": 0, "messages": []}
+
+        class FakeExecutor:
+            def __init__(self, **kwargs):
+                self.llm_call_count = 1
+                self.llm_total_tokens = 2
+                self.llm_total_time = 0.01
+
+            def process_request(self, user_message=None, **kwargs):
+                state["calls"] += 1
+                state["messages"].append(user_message)
+                return True, {"content": "交付完成", "summary": "交付完成", "role": "assistant"}
+
+        queued = [
+            {"id": "g1", "content": "先写大纲", "created_at": 1.0, "origin": "guidance"},
+            {"id": "g2", "content": "再做另一版本", "created_at": 2.0, "origin": "guidance"},
+        ]
+        arb = {"selected_ids": ["g1"], "merged_instruction": "先写大纲", "reason": "ok", "fallback": False}
+        with mock.patch.object(session_mod, "arbitrate_standby_queue", return_value=arb) as m_arb, \
+                mock.patch.object(session_mod, "_get_goal_driven_executor", lambda: FakeExecutor):
+            events = self._parse_events(s.chat_stream(
+                message="先写大纲",
+                queued_items=queued,
+                previous_task="旧任务",
+                previous_reply="旧回复",
+            ))
+
+        m_arb.assert_called_once()
+        self.assertEqual(m_arb.call_args.kwargs.get("previous_task"), "旧任务")
+        self.assertEqual(m_arb.call_args.kwargs.get("previous_reply"), "旧回复")
+        # 只执行 1 个任务（本轮合并后的任务），不在同一条 SSE 流里续跑剩余排队项
+        self.assertEqual(state["calls"], 1)
+        self.assertEqual(state["messages"], ["先写大纲"])
+
+        plan = next(e for e in events if e.get("type") == "queued_plan")["data"]
+        self.assertEqual(plan["selected_ids"], ["g1"])
+        self.assertEqual(plan["merged_instruction"], "先写大纲")
+        self.assertEqual([r["id"] for r in plan["remaining"]], ["g2"])
+        self.assertFalse(any(e.get("type") == "queued_task" for e in events))
+        self.assertEqual(events[-1].get("type"), "done")
+        self.assertEqual(events[-1].get("reply"), "交付完成")
+
+    def test_queued_batch_empty_merge_returns_done_without_running(self):
+        session_mod, s = self._make_session()
+        state = {"calls": 0}
+
+        class FakeExecutor:
+            def __init__(self, **kwargs):
+                self.llm_call_count = 0
+                self.llm_total_tokens = 0
+                self.llm_total_time = 0.0
+
+            def process_request(self, user_message=None, **kwargs):
+                state["calls"] += 1
+                return True, {"content": "不应该执行", "summary": "", "role": "assistant"}
+
+        queued = [
+            {"id": "g1", "content": "被选中的阶段消息", "created_at": 1.0, "origin": "guidance"},
+        ]
+        arb = {"selected_ids": ["g1"], "merged_instruction": "", "reason": "仅阶段消息", "fallback": False}
+        with mock.patch.object(session_mod, "arbitrate_standby_queue", return_value=arb), \
+                mock.patch.object(session_mod, "_get_goal_driven_executor", lambda: FakeExecutor):
+            events = self._parse_events(s.chat_stream(message="排队任务", queued_items=queued))
+
+        self.assertEqual(state["calls"], 0)
+        plan = next(e for e in events if e.get("type") == "queued_plan")["data"]
+        self.assertEqual(plan["merged_instruction"], "")
+        self.assertEqual(plan["remaining"], [])
+        self.assertEqual(events[-1].get("type"), "done")
 
 
 class EvidenceAndReviewGatesTest(unittest.TestCase):

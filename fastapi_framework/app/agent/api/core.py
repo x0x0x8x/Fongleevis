@@ -34,10 +34,11 @@ class LLMGateway:
     # ========== 非流式对话 ==========
     def chat_sync(
             self,
-            message: str,
+            message: Union[str, List[Dict[str, Any]]],
             session_id: Optional[str] = None,
             model: Optional[str] = None,
             temperature: Optional[float] = None,
+            parsed_message: Optional[Any] = None,
     ) -> dict:
         """
         非流式对话，返回完整结果字典。
@@ -48,7 +49,7 @@ class LLMGateway:
         self._stats["total_requests"] += 1
 
         session = self._get_or_create_session(session_id, model, temperature)
-        reply = session.chat_sync(message)
+        reply = session.chat_sync(message, parsed_message=parsed_message)
 
         # 获取统计信息
         stats = session.get_last_stats()
@@ -58,12 +59,16 @@ class LLMGateway:
     # ========== 流式对话 ==========
     def chat_stream(
             self,
-            message: str,
+            message: Union[str, List[Dict[str, Any]]],
             safe_verify_callback,
             session_id: Optional[str] = None,
             model: Optional[str] = None,
             temperature: Optional[float] = None,
-
+            parsed_message: Optional[Any] = None,
+            stop_signal: Optional[Dict[str, Any]] = None,
+            queued_items: Optional[List[Dict[str, Any]]] = None,
+            previous_task: str = "",
+            previous_reply: str = "",
     ):
         """
         流式对话，返回生成器，输出 OpenAI SSE 格式。
@@ -72,9 +77,13 @@ class LLMGateway:
             str: SSE 格式的数据块
         """
         self._stats["total_requests"] += 1
-        print(f"[DEBUG] chat_stream 进入, message={message[:50]}...")
+        message_preview = message if isinstance(message, str) else f"<multimodal content blocks: {len(message)}>"
+        print(f"[DEBUG] chat_stream 进入, message={message_preview[:50]}...")
         session = self._get_or_create_session(session_id, model, temperature)
-        return session.chat_stream(message,safe_verify_callback)
+        return session.chat_stream(
+            message, safe_verify_callback, parsed_message=parsed_message, stop_signal=stop_signal,
+            queued_items=queued_items, previous_task=previous_task, previous_reply=previous_reply,
+        )
 
     # ========== 内部辅助 ==========
     def _get_or_create_session(

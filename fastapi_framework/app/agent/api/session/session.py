@@ -15,6 +15,25 @@ from datetime import datetime, timezone
 from ..agent_config import get_config
 from ..memory_manager_src.memory_manager import get_memory_manager, MemorySpace
 from .goal_orchestrator import GoalDrivenExecutor
+from .guidance_queue import (
+    ensure_guidance_queue,
+    ensure_standby_queue,
+    drain_guidance_to_standby,
+    standby_snapshot,
+    remove_standby_items,
+    clear_standby,
+)
+from .queue_arbiter import arbitrate_standby_queue
+from .interim_messages import (
+    ensure_pending_interims,
+    get_pending_interims,
+    set_task_id,
+    get_task_id,
+    gen_interim_id,
+    STATUS_DONE,
+)
+from .media_content import parse_agent_message, ParsedAgentMessage
+from .human_notify import build_safe_verify_event
 
 # ============================================================
 # 🔥 所有配置通过 get_config 动态获取
@@ -45,9 +64,17 @@ def get_default_thinking() -> bool:
     return get_config("agent.defaults.thinking") or True
 
 
+DEFAULT_SAFE_VERIFY_TIMEOUT = 600  # 人类在环确认默认等待 10 分钟
+
+
 def get_safe_verify_timeout() -> int:
-    """获取当前安全验证超时时间"""
-    return get_config("agent.defaults.safe_verify_timeout") or 30
+    """获取人类在环确认等待时间（秒），缺失或非正数时回退默认 600 秒"""
+    value = get_config("agent.defaults.safe_verify_timeout")
+    try:
+        timeout = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_SAFE_VERIFY_TIMEOUT
+    return timeout if timeout > 0 else DEFAULT_SAFE_VERIFY_TIMEOUT
 
 
 def get_root_dir() -> Path:
@@ -120,9 +147,20 @@ class Session:
 
         # 记忆空间：如果未传入，则从全局管理器获取
         if memory_space is None:
-            get_memory_manager, _ = _get_memory_manager()
-            mgr = get_memory_manager()
-            memory_space = mgr.get_space_handle(session_id)
+            try:
+                from ..memory_manager_src import memory_bridge
+                from ..memory_manager_src.memory_adapter import AIMemorySpaceAdapter
+                _use_ai = memory_bridge.is_ai()
+            except Exception:
+                _use_ai = False
+            if _use_ai:
+                # AI 后端：旧 MemorySpace 协议走适配层（会话消息落 ai_message；
+                # 记忆节点提炼仍由 orchestrator 的 _ai_write 钩子负责）
+                memory_space = AIMemorySpaceAdapter(session_id)
+            else:
+                get_memory_manager, _ = _get_memory_manager()
+                mgr = get_memory_manager()
+                memory_space = mgr.get_space_handle(session_id)
         self._memory_space = memory_space
 
         # 日志
@@ -167,8 +205,11 @@ class Session:
     # ============================================================
     # 方法
     # ============================================================
-    def chat_sync(self, message: str) -> str:
-        """同步对话"""
+    def chat_sync(self, message, parsed_message: Optional[ParsedAgentMessage] = None) -> str:
+        """同步对话（message 支持纯文本 str、图文内容块或文档附件数组）"""
+        parsed = parsed_message or parse_agent_message(message)
+        display_text = parsed.display_text
+
         def dummy_callback(typ: str, data: str, percent: Optional[float]) -> bool:
             return False
 
@@ -187,13 +228,16 @@ class Session:
         )
 
         user_message_time = datetime.now(timezone.utc).isoformat()
+        sync_signal: Dict[str, Any] = {}
+        sync_task_id = self._alloc_task_id(sync_signal)
 
         success, history_item = executor.process_request(
             user_message=message,
             memory_space=self._memory_space,
             stream_callback=dummy_callback,
             stream=False,
-            stop_signal={}
+            stop_signal=sync_signal,
+            parsed_message=parsed,
         )
         print("**command completed**")
 
@@ -209,15 +253,17 @@ class Session:
 
             user_record = {
                 "role": "user",
-                "content": message,
-                "summary": message,
-                "created_at": user_message_time
+                "content": display_text,
+                "summary": display_text,
+                "created_at": user_message_time,
+                "task_id": sync_task_id,
             }
             assistant_record = {
                 "role": "assistant",
                 "content": reply,
                 "summary": summary or reply,
-                "created_at": datetime.now(timezone.utc).isoformat()
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "task_id": sync_task_id,
             }
 
             self._memory_space.append_batch([user_record, assistant_record])
@@ -225,156 +271,382 @@ class Session:
         else:
             return history_item.get("content", "任务执行失败")
 
-    def chat_stream(self, message: str, safe_verify_callback=None):
-        """流式对话"""
-        user_message_time = datetime.now(timezone.utc).isoformat()
+    def _new_task_id(self) -> Optional[int]:
+        """从会话级持久计数器取下一个大任务号（1、2、3…；legacy 返回 None）。"""
+        try:
+            from ..memory_manager_src import memory_bridge
+            if memory_bridge.is_ai():
+                return memory_bridge.get_engine(self.session_id).next_task_id()
+        except Exception:
+            pass
+        return None
 
-        # 🔥 每次调用时从 get_config 获取最新配置
-        GoalDrivenExecutor = _get_goal_driven_executor()
-        executor = GoalDrivenExecutor(
-            session_id=self.session_id,
-            model=self.model,
-            temperature=self.temperature,
-            top_p=self.top_p,
-            max_tokens=self.max_tokens,
-            thinking=self.thinking,
-            stream=True,
-            log_file=str(self.work_dir / "executor.log"),
-            enable_thinking_log=False,
+    def _alloc_task_id(self, signal: Dict[str, Any]) -> Optional[int]:
+        """为即将开始的顶层大任务设置任务号；仲裁预分配时复用。"""
+        pre = signal.pop("_next_task_id", None)
+        if pre is not None:
+            try:
+                tid = int(pre)
+            except (TypeError, ValueError):
+                tid = self._new_task_id()
+        else:
+            tid = self._new_task_id()
+        set_task_id(signal, tid)
+        return tid
+
+    def _commit_standby_interims(self, signal: Dict[str, Any],
+                                 items: List[Dict[str, Any]],
+                                 task_id: Optional[int]) -> None:
+        """后备队列仲裁选中的阶段正式回复：此刻才落记忆，挂收取它的任务号。"""
+        try:
+            from ..memory_manager_src import memory_bridge
+        except Exception:
+            return
+        for it in items or []:
+            content = str(it.get("content") or "").strip()
+            if not content:
+                continue
+            material = (
+                f"[中途正式回复/{it.get('msg_kind', '')}] {content}"
+                + (f"\n[说明] {it.get('note')}" if it.get("note") else "")
+            )
+            res = memory_bridge.write_memory(
+                self.session_id, "assistant_message", material,
+                attachments=it.get("attachments") or None,
+                task_id=task_id,
+            )
+            att_ids = [a.get("attachment_id") for a in (it.get("attachments") or [])
+                       if isinstance(a, dict) and a.get("attachment_id") is not None]
+            if att_ids and res is not None:
+                eid = res.get("event_id") if isinstance(res, dict) else (
+                    res[0] if isinstance(res, (tuple, list)) and res else None
+                )
+                if eid is not None:
+                    memory_bridge.bind_attachments_to_event(self.session_id, eid, att_ids)
+
+    def chat_stream(self, message, safe_verify_callback=None, parsed_message: Optional[ParsedAgentMessage] = None,
+                    stop_signal: Optional[Dict[str, Any]] = None,
+                    allow_any_local_media: bool = False,
+                    queued_items: Optional[List[Dict[str, Any]]] = None,
+                    previous_task: str = "",
+                    previous_reply: str = ""):
+        """流式对话（message 支持纯文本 str、图文内容块或文档附件数组）
+
+        stop_signal: 由路由层登记的活动任务控制字典；用户通过 /agent/interrupt 写入
+        interrupt_requested 后，编排器会在最近间隙软中断并逐级回传进度反馈。
+
+        allow_any_local_media: 独立命令行模式使用——允许 request_media 读取用户给定的任意本机路径
+        （默认 False，保持 HTTP/UI 的允许目录策略）。
+
+        排队任务由前端持有：当前任务结束后前端把所有排队项作为一次新的 /agent/chat 提交
+        （queued_items）。后端只在本次请求开头仲裁一次：选取/合并为 1 个独立新任务执行，
+        未选中的条目通过 queued_plan 事件打回前端继续排队；同一条 SSE 流内不再续跑后续任务。
+        """
+        # 直接使用消息文本作为待执行任务（queued_items 非空时会在开头被仲裁结果覆盖）
+        pending_message = message
+        pending_parsed = parsed_message or parse_agent_message(message)
+        pending_display = pending_parsed.display_text
+        pending_time = datetime.now(timezone.utc).isoformat()
+        signal = stop_signal if stop_signal is not None else {}
+        ensure_guidance_queue(signal)
+        ensure_standby_queue(signal)
+
+        # 立即下发首帧（响应头 + 首包）。记忆召回/模型冷启动可能耗时 10s+，
+        # 此前整条链路在首个事件前不发任何字节（GZip/Identity 中间件也要等首个 body
+        # 才转发 response.start），经 frp 隧道/反向代理时会被读超时整段掐断，
+        # 前端表现为"回复为空、像中途中断且没有执行过程"。
+        yield (
+            "data: "
+            + json.dumps(
+                {"type": "thinking", "data": "已收到消息，正在处理…\n", "percent": None},
+                ensure_ascii=False,
+            )
+            + "\n\n"
         )
 
-        event_queue = queue.Queue()
-        full_reply = ""
-        full_thinking = ""
-
-        def stream_callback(typ: str, data: str, percent: Optional[float]) -> bool:
-            nonlocal full_reply, full_thinking
-            if typ == "thinking":
-                full_thinking += data
-            elif typ == "content":
-                full_reply += data
-            elif typ == "final":
-                full_reply = data
-            elif typ == "usage":
-                pass
-            elif typ == "tree":
-                pass
-            elif typ == "safe_verify":
-                verify_id = secrets.token_urlsafe(32)
-                safe_data = {
-                    "verify_id": verify_id,
-                    "reason": data,
-                    "timeout": get_safe_verify_timeout(),
+        # 前端持有的排队任务：本请求作为独立新任务执行。
+        # 本请求开头只对提交的排队项做一次仲裁：选取并合并为 1 个任务（merged_instruction），
+        # 未选中的条目通过 queued_plan 事件打回前端继续排队；后续不再由后端在同流内续跑。
+        queued_items = queued_items or []
+        norm_queued: List[Dict[str, Any]] = []
+        for q_it in queued_items:
+            if not isinstance(q_it, dict):
+                continue
+            qid = str(q_it.get("id") or q_it.get("guidance_id") or q_it.get("message_id") or "").strip()
+            q_content = str(q_it.get("content") or "").strip()
+            if not qid or not q_content:
+                continue
+            norm_queued.append({
+                "id": qid,
+                "content": q_content,
+                "created_at": q_it.get("created_at") or time.time(),
+                "origin": str(q_it.get("origin") or "guidance"),
+            })
+        if norm_queued:
+            arb = arbitrate_standby_queue(
+                norm_queued,
+                model=self.model,
+                previous_task=previous_task,
+                previous_reply=previous_reply,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                max_tokens=self.max_tokens,
+                thinking=self.thinking,
+            )
+            selected_ids = [str(x) for x in (arb.get("selected_ids") or [])]
+            selected_set = set(selected_ids)
+            remaining_items = [
+                {
+                    "id": it["id"],
+                    "content": it["content"],
+                    "created_at": it["created_at"],
+                    "origin": it["origin"],
                 }
-                event_queue.put(("event", typ, json.dumps(safe_data, ensure_ascii=False), None))
-
-                if safe_verify_callback is not None:
-                    is_safe, suggestion = safe_verify_callback(verify_id, get_safe_verify_timeout())
-                else:
-                    print("safe_verify_callback is none")
-                    is_safe = False
-                return is_safe
-            else:
-                return False
-
-            event_queue.put(("event", typ, data, percent))
-            return False
-
-        def run_executor():
-            try:
-
-                success, history_item = executor.process_request(
-                    user_message=message,
-                    memory_space=self._memory_space,
-                    stream_callback=stream_callback,
-                    stream=True,
-                    stop_signal={}
-                )
-
-                event_queue.put(("done", success, history_item))
-            except Exception as e:
-                event_queue.put(("error", str(e), None))
-
-        thread = threading.Thread(target=run_executor, daemon=True)
-        thread.start()
-
-        success = False
-        history_item = None
-        reply = ""
+                for it in norm_queued
+                if it["id"] not in selected_set
+            ]
+            merged_instruction = str(arb.get("merged_instruction") or "").strip()
+            plan_payload = {
+                "selected_ids": selected_ids,
+                "merged_instruction": merged_instruction,
+                "remaining": remaining_items,
+                "reason": arb.get("reason") or "",
+                "fallback": bool(arb.get("fallback")),
+            }
+            print(
+                f"[QUEUE] 排队任务仲裁: 提交={len(norm_queued)} 选中={len(selected_ids)} "
+                f"剩余={len(remaining_items)} fallback={plan_payload['fallback']}",
+                flush=True,
+            )
+            yield "data: " + json.dumps(
+                {"type": "queued_plan", "data": plan_payload, "percent": None},
+                ensure_ascii=False,
+            ) + "\n\n"
+            if not merged_instruction:
+                # 没有可执行的任务指令（例如仅选中了阶段消息）：直接结束本轮，
+                # 未选中的条目由 queued_plan 打回前端继续排队。
+                yield "data: " + json.dumps(
+                    {"type": "done", "success": True, "reply": ""}, ensure_ascii=False
+                ) + "\n\n"
+                return
+            pending_message = merged_instruction
+            pending_parsed = parse_agent_message(merged_instruction)
+            pending_display = pending_parsed.display_text
+            pending_time = datetime.now(timezone.utc).isoformat()
 
         while True:
-            try:
-                item = event_queue.get()
-            except KeyboardInterrupt:
-                yield f"data: {json.dumps({'type': 'error', 'error': 'Interrupted'})}\n\n"
-                break
+            # 每个顶层 Master 大任务分配一个会话内持久自增短号（子任务不编号）；
+            # 后备队列仲裁后的下一轮会再次进入本循环，自动拿到下一个任务号。
+            ensure_pending_interims(signal)
 
-            typ = item[0]
+            # 🔥 每次调用时从 get_config 获取最新配置
+            GoalDrivenExecutor = _get_goal_driven_executor()
+            executor = GoalDrivenExecutor(
+                session_id=self.session_id,
+                model=self.model,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                max_tokens=self.max_tokens,
+                thinking=self.thinking,
+                stream=True,
+                log_file=str(self.work_dir / "executor.log"),
+                enable_thinking_log=False,
+                allow_any_local_media=allow_any_local_media,
+            )
 
-            if typ == "event":
-                _, typ_data, data, percent = item
-                event = {"type": typ_data, "data": data, "percent": percent}
-                if typ_data == "safe_verify":
-                    print(f"send safe verify to client:{data}")
-                    pass
-                elif typ_data == "tree":
-                    print(f"tree state:{data}")
-                    # 写入文件
-                    log_file = "C:/1temp/log/tree_state.log"  # 可配置
-                    with open(log_file, "a", encoding="utf-8") as f:
-                        f.write(f"{data}\n")
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-            elif typ == "done":
-                _, success, history_item = item
-                self._last_stats = {
-                    "llm_call_count": executor.llm_call_count,
-                    "llm_total_tokens": executor.llm_total_tokens,
-                    "llm_total_time": executor.llm_total_time,
-                }
+            event_queue = queue.Queue()
+            full_reply = ""
+            full_thinking = ""
+            full_interim_replies: List[str] = []
 
-                print("编排退出: ", success)
-                if history_item:
-                    reply = history_item.get("content", "") or full_reply
-                    summary = history_item.get("summary", "") or full_thinking or (reply[:50] if reply else "")
-                else:
-                    reply = full_reply
-                    summary = full_thinking or reply[:50] if reply else ""
-
-                if not reply:
-                    if full_thinking:
-                        reply = f"[思考过程]\n{full_thinking}"
-                        summary = summary or "思考过程"
+            def stream_callback(typ: str, data: str, percent: Optional[float],
+                                extra: Optional[Dict[str, Any]] = None) -> bool:
+                nonlocal full_reply, full_thinking
+                if typ == "thinking":
+                    # 复用 thinking 通道的 assistant_message 是独立正式消息，
+                    # 不能计入 full_thinking（否则污染 summary / [思考过程] 兜底）
+                    if extra and extra.get("kind") == "assistant_message":
+                        full_interim_replies.append(
+                            f"[{extra.get('msg_kind', 'assistant_message')}] {data}"
+                        )
                     else:
-                        reply = "(无回复内容)"
-                        summary = summary or "无回复"
+                        full_thinking += data
+                elif typ == "content":
+                    full_reply += data
+                elif typ == "final":
+                    full_reply = data
+                elif typ == "usage":
+                    pass
+                elif typ == "tree":
+                    pass
+                elif typ == "tool_progress":
+                    # 运行中实时输出进度（shell 等长耗时工具）：仅转发给前端，不计入最终回复/思考过程
+                    pass
+                elif typ == "safe_verify":
+                    verify_id = secrets.token_urlsafe(32)
+                    verify_timeout = get_safe_verify_timeout()
+                    safe_data = build_safe_verify_event(
+                        data,
+                        verify_id=verify_id,
+                        timeout=verify_timeout,
+                    )
+                    event_queue.put(("event", typ, json.dumps(safe_data, ensure_ascii=False), None, None))
 
-                if reply and reply != "(无回复内容)":
-                    user_record = {
-                        "role": "user",
-                        "content": message,
-                        "summary": message,
-                        "created_at": user_message_time
+                    if safe_verify_callback is not None:
+                        # 后端等待比前端倒计时多 2s：前端超时自动拒绝后仍来得及 POST 回传结果
+                        is_safe, suggestion = safe_verify_callback(verify_id, verify_timeout + 2)
+                    else:
+                        print("safe_verify_callback is none")
+                        is_safe = False
+                    return is_safe
+                else:
+                    return False
+
+                event_queue.put(("event", typ, data, percent, extra))
+                return False
+
+            def run_executor():
+                try:
+
+                    success, history_item = executor.process_request(
+                        user_message=pending_message,
+                        memory_space=self._memory_space,
+                        stream_callback=stream_callback,
+                        stream=True,
+                        stop_signal=signal,
+                        parsed_message=pending_parsed,
+                    )
+
+                    event_queue.put(("done", success, history_item))
+                except Exception as e:
+                    event_queue.put(("error", str(e), None))
+
+            self._alloc_task_id(signal)
+            thread = threading.Thread(target=run_executor, daemon=True)
+            thread.start()
+
+            success = False
+            history_item = None
+            reply = ""
+            should_continue = False
+
+            while True:
+                try:
+                    item = event_queue.get(timeout=10)
+                except queue.Empty:
+                    # SSE 注释心跳帧：前端只解析 "data: " 行，会静默忽略注释行。
+                    # 记忆召回 / 模型冷启动 / 深思期间可能十几秒无事件，持续发字节
+                    # 避免 frp 隧道或反向代理的空闲读超时掐断整条流。
+                    yield ": keepalive\n\n"
+                    continue
+                except KeyboardInterrupt:
+                    yield f"data: {json.dumps({'type': 'error', 'error': 'Interrupted'})}\n\n"
+                    thread.join(timeout=1)
+                    return
+
+                typ = item[0]
+
+                if typ == "event":
+                    _, typ_data, data, percent, extra = item
+                    event = {"type": typ_data, "data": data, "percent": percent}
+                    if extra:
+                        event.update(extra)
+                    if typ_data == "safe_verify":
+                        print(f"send safe verify to client:{data}")
+                        pass
+                    elif typ_data == "tree":
+                        print(f"tree state:{data}")
+                        # 写入文件（安全降级：写失败只打印，绝不让异常冒泡炸断 SSE 流。
+                        # 此前硬编码 H:/ 路径在无 H 盘机器上 FileNotFoundError，导致
+                        # 拆解任务一发 tree 事件前端就秒断、后台线程却继续跑的割裂现象。）
+                        try:
+                            log_file = self.work_dir / "tree_state.log"
+                            with open(log_file, "a", encoding="utf-8") as f:
+                                f.write(f"{data}\n")
+                        except Exception as tree_err:
+                            print(f"tree state 写入失败(已忽略): {tree_err}")
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                elif typ == "done":
+                    _, success, history_item = item
+                    self._last_stats = {
+                        "llm_call_count": executor.llm_call_count,
+                        "llm_total_tokens": executor.llm_total_tokens,
+                        "llm_total_time": executor.llm_total_time,
                     }
-                    assistant_record = {
-                        "role": "assistant",
-                        "content": reply,
-                        "summary": summary or reply,
-                        "created_at": datetime.now(timezone.utc).isoformat()
-                    }
-                    try:
-                        self._memory_space.append_batch([user_record, assistant_record])
-                    except Exception as e:
-                        yield f"data: {json.dumps({'type': 'error', 'error': f'Memory save failed: {e}'}, ensure_ascii=False)}\n\n"
 
-                print(f"最终回复: {reply}")
-                yield f"data: {json.dumps({'type': 'done', 'success': success, 'reply': reply}, ensure_ascii=False)}\n\n"
-                break
-            elif typ == "error":
-                _, error_msg, _ = item
-                yield f"data: {json.dumps({'type': 'error', 'error': error_msg}, ensure_ascii=False)}\n\n"
-                break
+                    print("编排退出: ", success)
+                    if history_item:
+                        reply = history_item.get("content", "") or full_reply
+                        summary = history_item.get("summary", "") or full_thinking or (reply[:50] if reply else "")
+                    else:
+                        reply = full_reply
+                        summary = full_thinking or reply[:50] if reply else ""
 
-        thread.join(timeout=1)
+                    if not reply:
+                        if full_thinking:
+                            reply = f"[思考过程]\n{full_thinking}"
+                            summary = summary or "思考过程"
+                        else:
+                            reply = "(无回复内容)"
+                            summary = summary or "无回复"
+
+                    if reply and reply != "(无回复内容)":
+                        round_task_id = get_task_id(signal)
+                        user_record = {
+                            "role": "user",
+                            "content": pending_display,
+                            "summary": pending_display,
+                            "created_at": pending_time,
+                            "task_id": round_task_id,
+                        }
+                        assistant_record = {
+                            "role": "assistant",
+                            "content": reply,
+                            "summary": summary or reply,
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "task_id": round_task_id,
+                        }
+                        try:
+                            self._memory_space.append_batch([user_record, assistant_record])
+                        except Exception as e:
+                            yield f"data: {json.dumps({'type': 'error', 'error': f'Memory save failed: {e}'}, ensure_ascii=False)}\n\n"
+
+                    print(f"最终回复: {reply}")
+
+                    # 用户中断：后备队列一并停止（编排器已把进度与取消说明写入 reply）
+                    interrupted = bool(
+                        (isinstance(history_item, dict) and history_item.get("interrupted"))
+                        or signal.get("interrupt_requested")
+                    )
+                    if interrupted:
+                        clear_standby(signal)
+                        yield f"data: {json.dumps({'type': 'done', 'success': success, 'reply': reply}, ensure_ascii=False)}\n\n"
+                        thread.join(timeout=1)
+                        return
+
+                    # 排队任务交由前端持有：本流只执行当前任务，不再在同一条 SSE 流里续跑下一轮。
+                    # 前端收到 done 后会把本地待排队项作为一次新的 /agent/chat 提交，
+                    # 后端在那个请求开头仲裁合并为 1 个任务、其余打回前端继续排队。
+                    # 这里只兜底把轮末残留未采纳的指导告知前端（前端据此标为待排队）。
+                    drained = drain_guidance_to_standby(signal, note="轮次结束后到达") or []
+                    for dit in drained:
+                        try:
+                            preview = str(dit.get("content") or "").replace("\n", " ").strip()[:60]
+                            yield f"data: {json.dumps({'type': 'thinking', 'data': f'已排入消息队列，待当前任务结束后执行：{preview}', 'percent': None, 'kind': 'assistant_message', 'message_id': gen_interim_id(), 'msg_kind': 'guidance_queued', 'status': STATUS_DONE, 'task_id': None, 'created_at': time.time(), 'guidance_id': str(dit.get('id') or '')}, ensure_ascii=False)}\n\n"
+                        except Exception as q_err:
+                            print(f"[GUIDE] 补发排队信号失败(忽略): {q_err}", flush=True)
+                    yield f"data: {json.dumps({'type': 'done', 'success': success, 'reply': reply}, ensure_ascii=False)}\n\n"
+                    thread.join(timeout=1)
+                    return
+                elif typ == "error":
+                    _, error_msg, _ = item
+                    yield f"data: {json.dumps({'type': 'error', 'error': error_msg}, ensure_ascii=False)}\n\n"
+                    thread.join(timeout=1)
+                    return
+
+            thread.join(timeout=1)
+            if not should_continue:
+                return
 
     # ============================================================
     # 其他方法
@@ -406,6 +678,30 @@ class Session:
         )
         self.logger.info(f"记忆已保存 (ID: {self.session_id})")
 
+    def append_guidance_message(self, content: str, created_at: Optional[str] = None) -> Optional[str]:
+        """把用户中途指导记入会话消息流（仅用于对话展示/历史；指导记忆由编排器另行写入）。"""
+        text = str(content or "").strip()
+        if not text or not self._memory_space:
+            return None
+        try:
+            return self._memory_space.append(
+                role="user",
+                content=text,
+                summary=f"[补充消息] {text}",
+                created_at=created_at or datetime.now(timezone.utc).isoformat(),
+            )
+        except TypeError:
+            try:
+                return self._memory_space.append(
+                    role="user",
+                    content=text,
+                    summary=f"[补充消息] {text}",
+                )
+            except Exception:
+                return None
+        except Exception:
+            return None
+
     def delete_memory(self, memory_id: str) -> bool:
         if not self._memory_space:
             self.logger.warning(f"会话 {self.session_id} 没有记忆空间")
@@ -420,6 +716,45 @@ class Session:
         except Exception as e:
             self.logger.error(f"删除记忆失败 {memory_id}: {e}")
             return False
+
+    def delete_message_round(self, memory_id: str) -> Dict[str, Any]:
+        """删除单条上下文所属的整轮：成对消息 + 该轮后台记忆区段。
+
+        AI 后端走 adapter.delete_round（按消息 task_id 定位同一轮事件并清理索引）；
+        legacy 后端退化为只删该条消息。
+        """
+        if not self._memory_space:
+            self.logger.warning(f"会话 {self.session_id} 没有记忆空间")
+            return {"success": False, "deleted_message_ids": []}
+        round_fn = getattr(self._memory_space, "delete_round", None)
+        if callable(round_fn):
+            try:
+                res = round_fn(memory_id) or {}
+                deleted_ids = [str(x) for x in (res.get("message_ids") or [])]
+                if not deleted_ids:
+                    return {"success": False, "deleted_message_ids": []}
+                event_ids = res.get("event_ids") or []
+                self.logger.info(
+                    f"已删除整轮对话: message={memory_id}, "
+                    f"messages={len(deleted_ids)}, events={len(event_ids)}, "
+                    f"memories={int(res.get('memories') or 0)}"
+                )
+                return {
+                    "success": True,
+                    "deleted_message_ids": deleted_ids,
+                    "deleted_events": len(event_ids),
+                    "deleted_memories": int(res.get("memories") or 0),
+                }
+            except Exception as e:
+                self.logger.error(f"删除整轮对话失败 {memory_id}: {e}")
+                return {"success": False, "deleted_message_ids": []}
+        ok = self.delete_memory(memory_id)
+        return {
+            "success": bool(ok),
+            "deleted_message_ids": [str(memory_id)] if ok else [],
+            "deleted_events": 0,
+            "deleted_memories": 0,
+        }
 
     def delete_memories(self, memory_ids: List[str]) -> int:
         if not self._memory_space:
@@ -442,6 +777,17 @@ class Session:
             self.logger.warning(f"会话 {self.session_id} 没有记忆空间")
             return 0
         try:
+            # AI 后端：清空该会话的 ai_event / ai_memory / ai_attachment（保留全局经验）
+            # 以及 ai_message 消息流，并重建向量索引；legacy 分支仍按消息流删除。
+            clear_all = getattr(self._memory_space, "clear_all", None)
+            if callable(clear_all):
+                result = clear_all()
+                total = int(result.get("memories", 0)) + int(result.get("messages", 0))
+                self.logger.info(
+                    f"清空所有记忆(ai): 记忆/事件 {result.get('memories', 0)} 条, "
+                    f"消息 {result.get('messages', 0)} 条"
+                )
+                return total
             summaries = self._memory_space.get_all_summaries()
             memory_ids = list(summaries.keys())
             if not memory_ids:
