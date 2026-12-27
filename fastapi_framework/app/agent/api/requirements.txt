@@ -1,4 +1,0 @@
-nodriver
-pydantic
-pywinpty
-aiohttp

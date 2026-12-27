@@ -1,0 +1,33 @@
+# IDE
+.idea/
+
+# Virtual Environment
+.venv/
+.venv*/
+venv/
+env/
+
+# Python cache
+**/__pycache__/
+*.pyc
+
+*.log
+.env
+**/.env
+
+# Project specific
+agentspace/
+debug_logs/
+
+# Runtime data produced by the agent
+**/log/
+**/logs/
+**/temp/
+**/model_cache/
+**/docstore_data/
+**/faiss_index/
+*.db
+*.db-shm
+*.db-wal
+*.docpkg
+.fileio_snapshots/
