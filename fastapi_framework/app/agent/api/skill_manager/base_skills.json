@@ -1,10 +1,10 @@
 {
     "shell": {
-        "path": "xxx\\fastapi_framework\\app\\agent\\api\\skill_manager\\shell",
+        "path": "shell",
         "enabled": true
     },
     "fileio": {
-        "path": "xxx\\fastapi_framework\\app\\agent\\api\\skill_manager\\fileio",
+        "path": "fileio",
         "enabled": true
     }
 }

@@ -1,9 +1,9 @@
 [
-    {
-        "file_abs_path": "C:\\my\\workspace\\Fongleevis-agent\\fastapi_framework\\app\\agent\\api\\skill_manager\\shell\\shell.py",
-        "name": "shell",
-        "is_base": true,
-        "enable": true,
-        "init_info": null
-    }
+  {
+    "file_abs_path": "skill_manager/shell/myshell.py",
+    "name": "shell",
+    "is_base": true,
+    "enable": true,
+    "init_info": null
+  }
 ]

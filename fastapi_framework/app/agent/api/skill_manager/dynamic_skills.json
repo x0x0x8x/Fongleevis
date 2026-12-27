@@ -1,10 +1,10 @@
 {
     "browser": {
-        "path": "C:\\my\\workspace\\Fongleevis-agent\\fastapi_framework\\app\\agent\\api\\skill_manager\\browser",
-        "enabled": true
+        "path": "browser",
+        "enabled": false
     },
     "mobile_ctrl": {
-        "path": "C:/my/workspace/Fongleevis-agent/fastapi_framework/app/agent/api/skill_manager/mobile_ctrl",
+        "path": "mobile_ctrl",
         "enabled": false
     }
 }
