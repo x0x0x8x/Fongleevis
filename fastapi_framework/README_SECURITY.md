@@ -1,7 +1,7 @@
 # SecureFastAPI 安全主框架：运行说明与安全架构说明
 
 ## 一、项目结构
-- 根目录：C:/my/workspace/website/fastapi_framework
+- 根目录：<project>/fastapi_framework
 - main.py：uvicorn 启动入口（0.0.0.0:8000，proxy_headers）
 - app/__init__.py：应用工厂 create_app()（安全默认配置+中间件+注册机制+资源管控）
 - app/core/config.py：SecureDefaultConfig（DEBUG 强制关闭、SECRET_KEY 外置、CORS 白名单、请求限长、敏感路径清单）

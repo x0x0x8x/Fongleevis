@@ -1,1 +1,158 @@
-
+{
+  "ai_router": {
+    "gateway": {
+      "timeout": 600,
+      "max_retries": 50,
+      "max_wait_seconds": 30,
+      "fake_streaming": false,
+      "log_level": "full",
+      "persist_chunks": false,
+      "debug": false
+    },
+    "defaults": {
+      "reasoning_effort": "low",
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "max_tokens": 32768,
+      "thinking_level": "low",
+      "enable_thinking": false
+    },
+    "auth": {
+      "deepseek1": "YOUR_DEEPSEEK_API_KEY"
+    },
+    "models": {
+      "deepseek-v4-flash": {
+        "api_type": "chat_completions",
+        "base_url": "https://api.deepseek.com/v1/chat/completions",
+        "model": "deepseek-v4-flash",
+        "auth": "deepseek1",
+        "supports_thinking": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        },
+        "extra_body": {}
+      },
+      "local-model": {
+        "api_type": "chat_completions",
+        "base_url": "http://127.0.0.1:8080/v1/chat/completions",
+        "model": "gemma-4-26B-A4B-it-Q8_0",
+        "supports_thinking": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": false,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        },
+        "extra_body": {}
+      },
+      "deepseek-flash": {
+        "api_type": "chat_completions",
+        "base_url": "https://api.deepseek.com/v1/chat/completions",
+        "model": "deepseek-flash",
+        "auth": "deepseek1",
+        "supports_thinking": true,
+        "thinking_config": {
+          "type": "boolean",
+          "param_path": "enable_thinking",
+          "supports_levels": false,
+          "enabled_value": true
+        },
+        "multimodal": {
+          "image": true,
+          "audio": false,
+          "video": false,
+          "document": false,
+          "output_audio": false
+        }
+      }
+    },
+    "logging": {
+      "persist_to_disk": true,
+      "persist_path": "./log"
+    }
+  },
+  "agent": {
+    "root": {
+      "default_root_dir": "./agentspace",
+      "default_workspace_dir": "./temp"
+    },
+    "memory": {
+      "model_cache_dir": "./model_cache",
+      "backend": "ai",
+      "recent": {
+        "include_recent": false,
+        "recent_n": 2,
+        "recent_max_tokens": 1500,
+        "recent_max_size": 8000
+      },
+      "extract": {
+        "max_context_chars": 800,
+        "thinking_level": "low",
+        "llm_query_enabled": false
+      },
+      "attachments": {
+        "level1_bytes": 20971520,
+        "level2_bytes": 83886080,
+        "image_max_edge": 768,
+        "image_jpeg_quality": 78,
+        "text_max_chars": 800,
+        "recall_ref_chars": 2000
+      },
+      "docstore_dir": "./docstore_data"
+    },
+    "executor": {
+      "max_retries": 10,
+      "max_verify_retries": 100,
+      "max_tool_iterations": 50,
+      "persist_size_threshold": 16384,
+      "history_compression_enabled": true,
+      "history_compression_threshold_token": 768000
+    },
+    "planner": {
+      "max_depth": 20,
+      "max_replan_limit": 10,
+      "max_error_retry_cnt": 3
+    },
+    "defaults": {
+      "model": "deepseek-flash",
+      "thinking": false,
+      "temperature": 0.7,
+      "max_tokens": 393216,
+      "top_p": 0.95,
+      "context_max_length": 1024000,
+      "safe_verify_timeout": 600
+    },
+    "safety": {
+      "enable": false,
+      "restricted_path": "",
+      "readonly_path": "",
+      "user_safety_config": ""
+    },
+    "logging": {
+      "level": "full",
+      "enable_thinking_log": true,
+      "goal_orchestrator_log_path": "./log"
+    },
+    "inspector": {
+      "max_tool_calls": 8,
+      "max_parallel_calls": 4
+    }
+  }
+}
