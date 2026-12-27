@@ -1108,6 +1108,14 @@ AGPL-3.0 is intended to keep modifications and network-accessible deployments wi
 
 For proprietary integration, enterprise deployment, custom development, or other use cases that cannot comply with AGPL-3.0, commercial licensing is available.
 
+### Licensing Scope and Version History
+
+Each copy of this software is governed by the license terms stated in the `LICENSE` file and corresponding version (commit) of that specific copy.
+
+Starting from commit `1797f5f` (December 27, 2026) and all subsequent commits, tags, and binary releases (including `v1.0.0`), Fongleevis-agent is distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** stated in the root `LICENSE` file.
+
+This change applies prospectively and does not retroactively revoke licenses already granted for earlier copies. Earlier commits or releases obtained with different license terms (such as GPLv3, or an accompanying GPLv3 `LICENSE` file) remain governed by those original terms. For historical commits in this repository where no license file was present, the copyright holder offers the code under AGPL-3.0 as well.
+
 ### Commercial Licensing
 
 Available for:
