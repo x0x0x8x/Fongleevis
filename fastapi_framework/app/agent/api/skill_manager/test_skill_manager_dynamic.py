@@ -297,6 +297,67 @@ class SkillManagerDynamicTest(unittest.TestCase):
         self.assertIn("basek", self.sm.all_skills)
 
 
+class SkillRoutesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.agent import routes as agent_routes
+        cls.routes = agent_routes
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        base_dir = _make_skill_dir(root, "basek", tool_name="base_tool")
+        (root / "base_skills.json").write_text(
+            json.dumps({"basek": {"path": str(base_dir), "enabled": True}}),
+            encoding="utf-8",
+        )
+        (root / "dynamic_skills.json").write_text("{}", encoding="utf-8")
+        self.sm = SkillManager(config_dir=root)
+        self.root = root
+        self.patcher = mock.patch.object(self.routes, "skill_manager", self.sm)
+        self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+        try:
+            self.sm.drop()
+        except Exception:
+            pass
+        for mod in list(sys.modules.keys()):
+            if mod.split(".")[0] in {"basek", "dyn_r"}:
+                sys.modules.pop(mod, None)
+        self._tmp.cleanup()
+
+    def test_route_list_register_unregister(self):
+        from fastapi import HTTPException
+
+        resp = self.routes.list_skills()
+        payload = json.loads(resp.body)
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["base"][0]["name"], "basek")
+
+        skill_dir = _make_skill_dir(self.root, "dyn_r")
+        resp = self.routes.register_skill(self.routes.RegisterSkillRequest(name="dyn_r", path=str(skill_dir)))
+        payload = json.loads(resp.body)
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["data"]["loaded"])
+
+        resp = self.routes.unregister_skill("dyn_r")
+        payload = json.loads(resp.body)
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["data"]["removed_from_config"])
+
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.unregister_skill("dyn_r")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.unregister_skill("basek")
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.register_skill(self.routes.RegisterSkillRequest(name="bad/name", path=str(skill_dir)))
+        self.assertEqual(ctx.exception.status_code, 400)
 
 
 class SkillProtocolValidationTest(unittest.TestCase):

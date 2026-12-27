@@ -352,6 +352,48 @@ class WorkerGuidanceTest(unittest.TestCase):
         self.assertEqual(stop_signal["_user_guidance_queue"].pending_count(), 0)
 
 
+class GuidanceRouteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.agent import routes as agent_routes
+        cls.routes = agent_routes
+
+    def tearDown(self):
+        with self.routes.active_turns_lock:
+            self.routes.active_turns.clear()
+
+    def test_guide_enqueues_message_for_active_turn(self):
+        signal = {}
+        ensure_guidance_queue(signal)
+        self.routes._register_active_turn("sess-g1", signal)
+        fake_agent = mock.Mock()
+        fake_agent.get_session.return_value = None
+        with mock.patch.object(self.routes, "get_agent", return_value=fake_agent), \
+                mock.patch.object(self.routes, "_config_guard_block", return_value=None):
+            resp = self.routes.guide_task(
+                self.routes.GuideTaskRequest(session_id="sess-g1", message="优先保证只读")
+            )
+        payload = json.loads(resp.body)
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["data"]["guidance_id"])
+        self.assertEqual(payload["data"]["active_turns"], 1)
+        q = signal["_user_guidance_queue"]
+        self.assertEqual(q.pending_count(), 1)
+        self.assertEqual(q.peek_for_node("master:m1")["content"], "优先保证只读")
+
+    def test_guide_validation_and_no_active_turn(self):
+        with mock.patch.object(self.routes, "_config_guard_block", return_value=None):
+            with self.assertRaises(HTTPException) as ctx:
+                self.routes.guide_task(self.routes.GuideTaskRequest(session_id="", message="x"))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+            with self.assertRaises(HTTPException) as ctx:
+                self.routes.guide_task(self.routes.GuideTaskRequest(session_id="sess-x", message=" "))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+            with self.assertRaises(HTTPException) as ctx:
+                self.routes.guide_task(self.routes.GuideTaskRequest(session_id="no-such", message="指导"))
+            self.assertEqual(ctx.exception.status_code, 404)
 
 
 class GuidanceMemoryRecallTest(unittest.TestCase):

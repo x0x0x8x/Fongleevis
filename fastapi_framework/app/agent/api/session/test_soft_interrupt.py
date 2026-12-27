@@ -280,6 +280,61 @@ class SoftInterruptPropagationTest(unittest.TestCase):
         self.assertIn("生成周报", item["content"])
 
 
+class SoftInterruptRouteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.agent import routes as agent_routes
+        cls.routes = agent_routes
+
+    def setUp(self):
+        # 路由中断逻辑本身与模型 key 无关；隔离 ConfigGuard 因占位 key 触发的 503 以便单测路由行为
+        self._guard_patcher = mock.patch.object(self.routes, "_config_guard_block", return_value=None)
+        self._guard_patcher.start()
+
+    def tearDown(self):
+        self._guard_patcher.stop()
+        with self.routes.active_turns_lock:
+            self.routes.active_turns.clear()
+
+    def test_interrupt_sets_signal_for_active_turn(self):
+        signal = {}
+        self.routes._register_active_turn("sess-1", signal)
+        resp = self.routes.interrupt_task(
+            self.routes.InterruptTaskRequest(session_id="sess-1", reason="测试中断")
+        )
+        payload = json.loads(resp.body)
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["active_turns"], 1)
+        self.assertTrue(signal.get("interrupt_requested"))
+        self.assertEqual(signal.get("interrupt_reason"), "测试中断")
+
+        # 重复请求幂等
+        resp2 = self.routes.interrupt_task(self.routes.InterruptTaskRequest(session_id="sess-1"))
+        self.assertTrue(json.loads(resp2.body)["success"])
+        self.assertEqual(signal.get("interrupt_reason"), "用户主动请求中断")
+
+    def test_interrupt_without_active_turn_returns_404(self):
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.interrupt_task(
+                self.routes.InterruptTaskRequest(session_id="no-such-session")
+            )
+        self.assertEqual(ctx.exception.status_code, 404)
+
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.interrupt_task(self.routes.InterruptTaskRequest(session_id=" ", reason="x"))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_unregister_removes_only_target_signal(self):
+        s1, s2 = {}, {}
+        self.routes._register_active_turn("sess-2", s1)
+        self.routes._register_active_turn("sess-2", s2)
+        self.routes._unregister_active_turn("sess-2", s1)
+        with self.routes.active_turns_lock:
+            remains = list(self.routes.active_turns.get("sess-2", []))
+        self.assertEqual(remains, [s2])
+        self.routes._unregister_active_turn("sess-2", s2)
+        with self.routes.active_turns_lock:
+            self.assertNotIn("sess-2", self.routes.active_turns)
 
 
 if __name__ == "__main__":

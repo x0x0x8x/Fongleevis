@@ -237,6 +237,55 @@ class TestGuardStateMachine(unittest.TestCase):
         self.assertTrue(any(i.code == "config_reload_failed" for i in st2.errors), st2.snapshot())
 
 
+class TestRouteAndCliGuard(unittest.TestCase):
+    def _blocked_state(self):
+        st = ConfigGuardState(
+            issues=[ConfigIssue("ai_router.logging.persist_path", "H:\\x", "path_drive_missing",
+                                "error", "盘符 H:\\ 不存在", "换个目录")],
+            scanned_at="2026-01-01 00:00:00",
+            config_path="config.json",
+        )
+        return st
+
+    def test_config_guard_block_helper(self):
+        from app.agent import routes
+        with mock.patch.object(routes.config_guard, "get_state", return_value=self._blocked_state()):
+            resp = routes._config_guard_block()
+        self.assertIsNotNone(resp)
+        self.assertEqual(resp.status_code, 503)
+        body = json.loads(resp.body.decode("utf-8"))
+        self.assertEqual(body["code"], "config_env_mismatch")
+        self.assertTrue(body["config_guard"]["blocked"])
+        self.assertEqual(body["config_guard"]["issues"][0]["code"], "path_drive_missing")
+
+    def test_route_returns_503_when_blocked(self):
+        from app.agent import routes
+        with mock.patch.object(routes.config_guard, "get_state", return_value=self._blocked_state()):
+            resp = asyncio.run(routes.list_sessions(True))
+            self.assertEqual(resp.status_code, 503)
+            resp_chat = asyncio.run(routes.chat(routes.ChatRequest(message="hi", session_id="s1")))
+            self.assertEqual(resp_chat.status_code, 503)
+            body = json.loads(resp_chat.body.decode("utf-8"))
+            self.assertEqual(body["code"], "config_env_mismatch")
+
+    def test_unblocked_helper_returns_none(self):
+        from app.agent import routes
+        ok_state = ConfigGuardState(issues=[], scanned_at="2026-01-01 00:00:00")
+        with mock.patch.object(routes.config_guard, "get_state", return_value=ok_state):
+            self.assertIsNone(routes._config_guard_block())
+
+    def test_cli_refuses_when_blocked(self):
+        from app.agent import cli
+        with mock.patch.object(config_guard, "get_state", return_value=self._blocked_state()):
+            with mock.patch("builtins.print"):
+                rc = cli.run_cli(["--list"])
+        self.assertEqual(rc, 2)
+
+    def test_guard_exception_does_not_lock_service(self):
+        from app.agent import routes
+        with mock.patch.object(routes.config_guard, "get_state", side_effect=RuntimeError("boom")):
+            with mock.patch("builtins.print"):
+                self.assertIsNone(routes._config_guard_block())
 
 
 if __name__ == "__main__":
