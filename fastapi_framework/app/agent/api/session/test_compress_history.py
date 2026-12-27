@@ -15,13 +15,16 @@ from unittest.mock import MagicMock
 # 1. 构造虚拟包链，stub 掉全部外部依赖
 # ============================================================
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docstore"))
+
 TOP_PKG = "_test_top"
 SUB_PKG = f"{TOP_PKG}.sub"
 
 top = types.ModuleType(TOP_PKG); top.__path__ = []
 sys.modules[TOP_PKG] = top
 
-sub = types.ModuleType(SUB_PKG); sub.__path__ = []
+sub = types.ModuleType(SUB_PKG)
+sub.__path__ = [str(Path(__file__).resolve().parent)]
 sys.modules[SUB_PKG] = sub
 
 _TEST_CONFIG = {
@@ -34,6 +37,7 @@ def _escape_path(s): return s
 ac = types.ModuleType(f"{TOP_PKG}.agent_config")
 ac.get_config = _get_config
 ac.escape_path = _escape_path
+ac.resolve_platform_path = lambda p, fallback="": (p or fallback)
 ac.ROOT_DIR = "/tmp"; ac.CONVERSATIONS_DIR = "/tmp"
 ac.IS_WINDOWS = False; ac.IS_LINUX = True; ac.IS_MACOS = False
 ac.VERIFY_CNT_MAX = 3
@@ -44,8 +48,11 @@ sm = types.ModuleType(f"{TOP_PKG}.skill_manager")
 sm.skill_manager = MagicMock()
 sys.modules[f"{TOP_PKG}.skill_manager"] = sm
 
-mms = types.ModuleType(f"{TOP_PKG}.memory_manager_src"); mms.__path__ = []
+mms = types.ModuleType(f"{TOP_PKG}.memory_manager_src")
+mms.__path__ = [str(Path(__file__).resolve().parent.parent / "memory_manager_src")]
+mms.memory_bridge = MagicMock(is_ai=MagicMock(return_value=False))
 sys.modules[f"{TOP_PKG}.memory_manager_src"] = mms
+sys.modules[f"{TOP_PKG}.memory_manager_src.memory_bridge"] = mms.memory_bridge
 
 mm = types.ModuleType(f"{TOP_PKG}.memory_manager_src.memory_manager")
 _cid = [0]
@@ -58,6 +65,8 @@ sys.modules[f"{TOP_PKG}.memory_manager_src.memory_manager"] = mm
 par = types.ModuleType(f"{SUB_PKG}.p_ai_router")
 par.chat_completions = MagicMock()
 par.chat_completions_stream = MagicMock()
+par.get_multimodal_capabilities = MagicMock(return_value={})
+par.get_model_multimodal_prompt = MagicMock(return_value="")
 sys.modules[f"{SUB_PKG}.p_ai_router"] = par
 
 cl = types.ModuleType(f"{TOP_PKG}.common_logger")
