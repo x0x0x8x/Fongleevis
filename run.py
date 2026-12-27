@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """FastAPI + uvicorn 启动入口。
 
-启动: python run.py
-验证: GET http://127.0.0.1:5000/api/health
+启动: python run.py （可用环境变量 PORT 指定端口，默认 5000）
+验证: GET http://127.0.0.1:5000/agent/health
 
 """
 import json
@@ -83,15 +83,16 @@ app = create_app()
 if __name__ == "__main__":
     print("=" * 60)
     print("  FastAPI Framework 服务启动中...")
-    print("  访问地址: http://localhost:5000/agent")
-    print("  健康检查: http://127.0.0.1:5000/api/health")
+    port = int(os.environ.get("PORT", "5000"))
+    print(f"  访问地址: http://localhost:{port}/agent")
+    print(f"  健康检查: http://127.0.0.1:{port}/agent/health")
     print("  按 Ctrl+C 停止服务")
     print("=" * 60)
 
     uvicorn.run(
         app,
         host="0.0.0.0",
-        port=5000,
+        port=port,
         proxy_headers=True,
         forwarded_allow_ips="*",
     )

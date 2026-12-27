@@ -915,11 +915,21 @@ The Agent should have substantial autonomy over reasoning and planning while rem
 
 ## Requirements
 
-* Python 3.10+
+* Python 3.10+ (clean-clone verified on Windows Python 3.13 and Ubuntu Linux Python 3.14)
 * Windows or Linux
-* LLM API key
+* LLM API key (required only for actual model conversations; the server, UI, config and health endpoints start without it)
+* Linux only: `python3-venv` / `ensurepip` installed (Ubuntu/Debian: `sudo apt install -y python3-venv`)
 
-## Windows
+All dependencies are isolated in a root-level `.venv` virtual environment — nothing is installed into your global Python. Dependency installation uses PyPI by default; to use a mirror (e.g. in China), set `PIP_INDEX_URL` or pass `-i` in manual mode:
+
+```bash
+# Example: use Tsinghua PyPI mirror for automated install
+PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple python launcher.py
+```
+
+## One-Click Startup (recommended)
+
+### Windows
 
 Double-click:
 
@@ -927,7 +937,9 @@ Double-click:
 start_for_windows.bat
 ```
 
-## Linux
+(or run `python launcher.py`)
+
+### Linux
 
 ```bash
 chmod +x start_for_linux.sh
@@ -936,10 +948,13 @@ chmod +x start_for_linux.sh
 
 The startup script automatically:
 
-1. checks the Python environment
-2. creates `.venv`
-3. installs dependencies
-4. starts the Agent service
+1. checks Python >= 3.10 and `venv`/`ensurepip` support
+2. creates `.venv` in the repository root if missing
+3. installs `requirements_windows.txt` / `requirements_linux.txt` into `.venv` (skipped on later runs unless the requirements file changes)
+4. generates `fastapi_framework/.env` with a random `SFA_SECRET_KEY` if missing (an existing valid key is never overwritten)
+5. starts `run.py` on port `5000` (override with environment variable `PORT`, e.g. `PORT=8000 python launcher.py`)
+
+If dependency installation fails, startup aborts immediately with a non-zero exit code instead of launching with a broken environment.
 
 Then open:
 
@@ -947,27 +962,94 @@ Then open:
 http://localhost:5000/agent
 ```
 
+Health check endpoint:
+
+```text
+http://127.0.0.1:5000/agent/health
+```
+
 ---
 
 ## Manual Startup
 
-Install dependencies:
+From the repository root, create and activate a root `.venv` first:
 
 ```bash
-pip install -r requirements.txt
+# Windows (PowerShell)
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+
+# Linux / macOS (bash/zsh)
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
-Create `.env`:
+Install dependencies inside `.venv` (choose one per OS):
 
-```env
-LLM_PROVIDER=openai
-OPENAI_API_KEY=your_api_key_here
+```bash
+# Windows
+python -m pip install -r requirements_windows.txt
+
+# Linux
+python -m pip install -r requirements_linux.txt
+
+# Optional mirror:
+# python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements_linux.txt
 ```
 
-Start the Runtime:
+Create `fastapi_framework/.env` with a strong random secret (startup intentionally fails fast if `SFA_SECRET_KEY` is missing):
+
+```bash
+# 1. Copy template
+# Windows:
+copy fastapi_framework\.env.example fastapi_framework\.env
+# Linux / macOS:
+# cp fastapi_framework/.env.example fastapi_framework/.env
+
+# 2. Write a fresh random secret directly into .env (run inside .venv or system python)
+python -c "import secrets, pathlib; p = pathlib.Path('fastapi_framework/.env'); s = p.read_text(encoding='utf-8'); import re; p.write_text(re.sub(r'SFA_SECRET_KEY=.*', 'SFA_SECRET_KEY=' + secrets.token_hex(32), s, count=1), encoding='utf-8')"
+```
+
+Configure the LLM API key in `fastapi_framework/app/agent/api/config.json` (or edit it later in the web UI config manager at `http://localhost:5000/agent` — config edits take effect without restarting):
+
+```json
+{
+  "ai_router": {
+    "auth": {
+      "deepseek1": "YOUR_DEEPSEEK_API_KEY"
+    }
+  }
+}
+```
+
+Notes:
+- Directory settings in `config.json` use relative paths (`./agentspace`, `./temp`, `./log`, `./model_cache`, `./docstore_data`) resolved against the working directory; starting via `run.py` or `launcher.py` from the repo root keeps them at the repo root. No machine-specific drive letters are needed.
+- Until a real API key replaces `YOUR_DEEPSEEK_API_KEY`, the built-in **ConfigGuard** intentionally blocks session endpoints with `503 config_env_mismatch` (pages, static assets, `/agent/config*`, `/agent/skills` and `/agent/health` remain accessible). Fill in a valid key and it unblocks automatically (file content fingerprint based, no restart needed).
+- Optional local embedding: without `sentence-transformers` installed, memory encoding automatically falls back to a built-in hash encoder. To enable local bge-m3, install CPU torch + `sentence-transformers` into `.venv` (see commented lines in requirements).
+- Optional dynamic skills (`browser` via `nodriver`, `mobile_ctrl` via `adbutils`) are disabled by default and can be enabled later after installing their packages into `.venv`.
+- Management password for verify/skill endpoints defaults to `123456` and can be overridden via environment variable `AGENT_ADMIN_PASSWORD`.
+
+Start the Runtime (make sure `.venv` is activated):
 
 ```bash
 python run.py
+```
+
+Or start it with the root venv python directly (no activation needed):
+
+```bash
+# Windows
+.venv\Scripts\python.exe run.py
+# Linux / macOS
+.venv/bin/python run.py
+```
+
+Then open `http://localhost:5000/agent`.
+
+Optional headless CLI mode (no HTTP server):
+
+```bash
+python fastapi_framework/main_agent.py
 ```
 
 ---

@@ -104,6 +104,10 @@ echo ""
 # 执行 launcher.py
 # ========================================
 $PYTHON_EXE launcher.py
+EXIT_CODE=$?
 
 echo ""
-read -p "按 Enter 退出..."
+if [ -t 0 ]; then
+    read -p "按 Enter 退出..."
+fi
+exit $EXIT_CODE
