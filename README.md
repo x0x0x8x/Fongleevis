@@ -1,1108 +1,219 @@
-# Fongleevis-agent
+# Fongleevis · Autonomous Agent Runtime for Long-Horizon Tasks
 
-> **A hierarchical, LLM-native Agent Runtime for long-horizon autonomous tasks.**
+**English** · [简体中文](README.zh-CN.md)
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey.svg)]()
+[![Python](https://img.shields.io/badge/Python-3.10%2B-green.svg)]()
+[![Release](https://img.shields.io/badge/Download-Release%20Package-orange.svg)](https://github.com/x0x0x8x/FongleevisHarness/releases)
 
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)]()
+> **A hierarchical, LLM-native Agent runtime for long-horizon complex tasks**: plans grow dynamically as a task tree, and every small execution node focuses on one step inside its own clean, isolated context.
 
----
-
-## The Core Idea
-
-Most Agents are built around a fundamentally linear execution loop:
-
-```text
-Goal
- ↓
-LLM
- ↓
-Tool
- ↓
-Observation
- ↓
-LLM
- ↓
-Tool
- ↓
-...
-```
-
-This works well for short tasks.
-
-But as a task becomes longer and more complex, the Agent must continuously carry more historical decisions, observations, intermediate results, and unrelated subproblems in the same reasoning process.
-
-Eventually, the problem is no longer simply **whether the model is intelligent enough**.
-
-It becomes a problem of **how much the model is being asked to reason about at once**.
-
-Fongleevis-agent takes a different approach:
-
-> **Don't make one Agent solve the whole problem.
-> Recursively structure the problem, isolate the reasoning context, and let the Runtime organize the work.**
-
-The task tree is the core of the architecture.
+[Core Feature: Low Cognitive Load](#core-feature-context-isolation-in-small-execution-nodes) · [Timeline Memory](#biomimetic-timeline-memory-system) · [Dynamic Skills](#dynamic-skill-loading-and-unloading) · [Mid-Task Steering & Early Delivery](#mid-task-steering-and-early-multi-artifact-delivery) · [Quick Start](#quick-start)
 
 ---
 
-# Adaptive Hierarchical Orchestration
+## Core Feature: Context Isolation in Small Execution Nodes
 
-Unlike a conventional planner that generates a fixed workflow or a simple multi-agent system that creates a predetermined set of subtasks, Fongleevis-agent uses a **dynamic, recursive, non-uniform execution tree**.
+Long-horizon tasks rarely fail because the model isn't smart enough — they fail because the **context gets too crowded and noisy**: single-loop agents pile dozens of tool outputs, stack traces, and raw web pages into one conversation, gradually losing the original goal.
 
-A task does not have a predetermined depth.
+Fongleevis takes a different approach: **decompose large tasks into small execution nodes, each with its own isolated context space.**
 
-At every node, the LLM can decide:
+![Context isolation in small execution nodes](images/feature_context_isolation_en.png)
 
-```text
-                    Task Node
-                        │
-                        ▼
-                Is the task atomic?
-                   /           \
-                 Yes             No
-                  │               │
-                  ▼               ▼
-               Execute        Decompose
-                                  │
-                         ┌────────┼────────┐
-                         ▼        ▼        ▼
-                       Child    Child    Child
-                         │        │        │
-                      Evaluate Evaluate Evaluate
-                         │        │        │
-                      Execute  Decompose Execute
-                                  │
-                             ┌────┴────┐
-                             ▼         ▼
-                           Child     Child
-                             │
-                          Decompose
-                             │
-                            ...
-```
+<table>
+  <tr>
+    <td width="50%">
+      <h4>1. One small goal at a time</h4>
+      <p>Each execution node only needs to know what this specific step requires and what done looks like — not the intermediate details of dozens of other steps.</p>
+    </td>
+    <td width="50%">
+      <h4>2. Trial-and-error stays local</h4>
+      <p>Tool calls, errors, and retries iterate inside the node's own loop. When returning to the parent level, only the completed result is handed back.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <h4>3. Splits by complexity, not dogma</h4>
+      <p>Simple tasks execute directly; only complex branches decompose further. The task tree grows non-uniformly — structure appears only where it is needed.</p>
+    </td>
+    <td width="50%">
+      <h4>4. Lower cognitive load</h4>
+      <p>Short, focused context keeps attention sharp. Local failures retry locally instead of contaminating sibling branches with noisy error context.</p>
+    </td>
+  </tr>
+</table>
 
-The result is an **adaptive tree whose depth emerges from task complexity**.
+### At a Glance: Context Load as Steps Grow
 
-```text
-                                  Root
-                                    │
-                  ┌─────────────────┼─────────────────┐
-                  ▼                 ▼                 ▼
-              Research           Backend           Deploy
-                  │                 │                 │
-            ┌─────┴─────┐           │                 │
-            ▼           ▼           ▼                 ▼
-         Sources      Analysis    Database          Execute
-            │           │
-        ┌───┴───┐       │
-        ▼       ▼       ▼
-       Web    Papers   Compare
-                         │
-                    ┌────┴────┐
-                    ▼         ▼
-                Evaluate   Validate
-                              │
-                         ┌────┴────┐
-                         ▼         ▼
-                       Test      Refactor
-                                    │
-                                    ▼
-                                 Optimize
-```
+![Context load comparison chart (conceptual illustration)](images/feature_context_load_chart_en.png)
 
-Simple branches can remain shallow.
-
-Complex branches can recursively expand.
-
-Different branches can have completely different depths.
-
-> **Depth is not predetermined — it emerges from task complexity.**
-
-This makes the task tree fundamentally different from a fixed workflow graph.
+> [!TIP]
+> **What you actually feel**: long tasks are far less likely to "forget their original goal halfway through"; repeated trial-and-error on one branch doesn't poison the rest; model inputs stay leaner, cutting wasted context tokens.
 
 ---
 
-# Why This Matters: Cognitive Load Isolation
+## Biomimetic Timeline Memory System
 
-The purpose of the task tree is not merely to organize subtasks.
+Memory brings an immediate, tangible relief: **you never have to worry about session context length, and there is no need to compress session context.** No matter how long or sprawling a conversation becomes, history lives naturally on an external memory timeline — recalled only when relevant, keeping the active context window clean.
 
-Its primary purpose is to **reduce the cognitive load of individual LLM reasoning steps**.
+![Timeline memory and global experience recall](images/feature_memory_recall_en.png)
 
-Consider a complex task containing:
+This is not a hierarchical folder tree, nor a manually linked knowledge graph — it mimics how humans **recall along time**:
 
-* many independent subproblems
-* hundreds of intermediate observations
-* multiple execution paths
-* different information requirements
-* long historical context
+| Design | Why it works |
+| --- | --- |
+| **Session = recall boundary** | Each session is its own growing timeline. **Sessions let users control the recall scope themselves**: vector matching and timeline radiation search *only* the current session's timeline — **never cross-contaminating other timelines**. Separate projects or topics stay cleanly isolated in separate chats. |
+| **Time-based association over manual links** | **Items close in time are highly likely to be related**: when vector search hits a "bullseye" memory cue, nearby neighbors immediately before and after it on the timeline are recalled together via "radiation". Associations come directly from timestamps — **no massive pairwise link tables, low space complexity**. Hits return full source text plus all related memory cues (with timestamps to tell newer rules from older ones). |
+| **Global experience: full, cross-session, no repeated pitfalls** | Global experience lives outside any single session timeline, capturing reusable practices, preferences, and lessons from failures. It **does not rely on vector matching — it is loaded in full, unconditionally** (with its own protected token budget), accompanying every session so past mistakes aren't repeated. |
 
-A linear Agent tends to accumulate these into one execution history:
-
-```text
-Step 1
-  ↓
-Step 2
-  ↓
-Step 3
-  ↓
-Step 4
-  ↓
-...
-  ↓
-Step N
-```
-
-Every later reasoning step must potentially search through that growing history to determine what remains relevant.
-
-Fongleevis-agent instead distributes complexity through the task hierarchy:
-
-```text
-                         Complex Goal
-                              │
-             ┌────────────────┼────────────────┐
-             ▼                ▼                ▼
-          Research          Build            Deploy
-             │                │
-        ┌────┴────┐       ┌───┴───┐
-        ▼         ▼       ▼       ▼
-      Sources   Analysis Backend   UI
-                   │                │
-                   ▼           ┌────┴────┐
-                Compare         ▼         ▼
-                              State   Components
-                                         │
-                                    ┌────┴────┐
-                                    ▼         ▼
-                                  Test     Refactor
-```
-
-Each node owns a **local objective**.
-
-Each node can receive a **focused context**.
-
-Each node only needs to reason about the complexity relevant to itself.
-
-> **The Runtime does not simply give the LLM more context.
-> It gives the LLM a smaller problem to think about.**
-
-This is the fundamental architectural motivation behind hierarchical execution.
+- **Visual memory graph page**: a built-in bubble-graph view to explore memories and experiences, with online search, editing, deletion, and full SQLite database import/export (single file up to 256 MB).
+- **Clean deletion**: deleting a message, a paired request/response turn, or an entire session cascades to its private memories and vector index, while cross-session global experience is preserved.
 
 ---
 
-# Localized Context Compression
+## Dynamic Skill Loading and Unloading
 
-Long-running Agents inevitably need mechanisms for managing historical context.
+Capabilities shouldn't be a frozen toolbox. Fongleevis supports **loading, unloading, and updating skills at runtime**:
 
-The key difference is **where compression happens**.
+<table>
+  <tr>
+    <td width="50%">
+      <h4>Hot-swap without restarts</h4>
+      <p>Adding or replacing a skill directory is picked up dynamically; unloading clears cached modules so the next invocation loads clean code.</p>
+    </td>
+    <td width="50%">
+      <h4>Protected while running</h4>
+      <p>A skill currently executing cannot be forcibly unloaded mid-run; disabled or unloaded dynamic skills are never accidentally triggered.</p>
+    </td>
+  </tr>
+</table>
 
-In a linear execution model:
-
-```text
-Global History
-──────────────────────────────────────────────────►
-
-██████████████████████████████████████████████████
-                         │
-                         ▼
-                    Compression
-                         │
-                         ▼
-████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-```
-
-If important information is incorrectly compressed, the resulting information loss can affect the entire remaining execution.
-
-Fongleevis-agent instead isolates history along the task hierarchy:
-
-```text
-                         Root
-                          │
-             ┌────────────┼────────────┐
-             ▼            ▼            ▼
-          Branch A     Branch B     Branch C
-             │            │            │
-          Local         Local         Local
-          History       History       History
-             │            │            │
-         Compression  Compression  Compression
-             │            │            │
-             ▼            ▼            ▼
-          A-local      B-local      C-local
-```
-
-A child task can compress its own execution history without requiring unrelated branches to discard their information.
-
-This gives the architecture a different failure boundary:
-
-> **Information loss is designed to remain local to the affected branch rather than becoming a global property of the entire task history.**
-
-In other words:
-
-> **Linear agents accumulate history.
-> Hierarchical agents isolate history.**
-
-And as task length increases, this distinction becomes increasingly important.
+- **Three capability sources working together**: built-in base tools (file I/O with automatic encoding detection, shell execution, etc.) out of the box; **dynamic skills** for domain-specific capabilities; **MCP external tools** (Model Context Protocol, stdio / JSON-RPC 2.0) to tap into external ecosystems on demand.
+- **Foundation for agent-built skills**: plug-and-play skills mean new domain capabilities can be added like plugins, without modifying the core runtime.
 
 ---
 
-# Long-Horizon Execution
+## Mid-Task Steering and Early Multi-Artifact Delivery
 
-The architecture is designed specifically for tasks where execution may continue for a large number of reasoning and tool-interaction steps.
+Long tasks don't have to be a black box where you send one prompt, wait ten minutes, and get one big reply. You can interact while it works, and finished pieces can be delivered early.
 
-Instead of forcing the context of a single Agent to scale with the entire task:
-
-```text
-Task Complexity
-       │
-       ▼
-Growing History
-       │
-       ▼
-Growing Context
-       │
-       ▼
-Compression
-       │
-       ▼
-Potential Global Information Loss
-```
-
-Fongleevis-agent attempts to scale complexity structurally:
-
-```text
-Task Complexity
-       │
-       ▼
-Hierarchical Decomposition
-       │
-       ├──────────────┐
-       ▼              ▼
-   Local Task      Local Task
-       │              │
-       ▼              ▼
-   Local Context   Local Context
-       │              │
-       ▼              ▼
-   Local History   Local History
-```
-
-The objective is not to claim that hierarchical execution automatically makes every task cheaper or more accurate.
-
-The architectural goal is more specific:
-
-> **As the task becomes longer, increase the structure of the execution rather than forcing every reasoning step to carry the entire task.**
-
-This changes the scaling strategy of the Agent.
-
-> **Don't make the context bigger.
-> Make the problem smaller.**
+<table>
+  <tr>
+    <td width="50%">
+      <h4>Send messages mid-task</h4>
+      <p>Drop a message while the agent is working — it classifies the message first instead of blindly interrupting everything:</p>
+      <ul>
+        <li><b>Status check / chat</b>: answered immediately without triggering stray tool runs</li>
+        <li><b>Adjust current approach</b> (e.g. "make the accent color dark blue"): adopted in place, subsequent steps follow the new constraint</li>
+        <li><b>New independent task</b>: queued cleanly and handled after the current segment, never silently dropped</li>
+      </ul>
+    </td>
+    <td width="50%">
+      <h4>Deliver multiple artifacts early</h4>
+      <p>Finished pieces don't have to wait for the final answer — the agent can <b>emit several interim deliverables in sequence</b> while still working:</p>
+      <ul>
+        <li>Outline ready? Get the outline. Draft ready? Get the draft — <b>usable right away</b></li>
+        <li>Each item clearly carries a "rest still running" status</li>
+        <li>Only confirmed deliverables are committed to memory; unconfirmed work isn't written as history and nothing is lost at wrap-up</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
 ---
 
-# Recursive Planning Instead of Fixed Workflows
+## Visible Task Tree and Real-Time Interaction
 
-The tree is not necessarily generated completely before execution begins.
+The execution structure is laid out on the web UI rather than hidden behind a spinning spinner: how the task decomposes, which branch is active, and what's done are all visible at a glance.
 
-A node can be understood first and decomposed only when necessary.
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="images/tree_model1.png" width="360" alt="Task tree animation example 1"></td>
+    <td align="center" width="50%"><img src="images/tree_model2.png" width="360" alt="Task tree animation example 2"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Non-uniform task tree growing live</b></td>
+    <td align="center"><b>Branch progress and live status updates</b></td>
+  </tr>
+</table>
 
-For example:
-
-```text
-Root
- │
- ├── Research
- │     │
- │     ├── Search
- │     └── Analysis
- │            │
- │            ├── Compare
- │            └── Validate
- │
- ├── Implementation
- │     │
- │     ├── Backend
- │     └── Frontend
- │            │
- │            ├── Components
- │            │     ├── Test
- │            │     └── Refactor
- │            │
- │            └── State
- │
- └── Deployment
-```
-
-The Agent does not need to fully understand every descendant before beginning execution.
-
-Instead:
-
-```text
-Understand
-    ↓
-Decide
-    ↓
-Execute or Decompose
-    ↓
-Observe
-    ↓
-Decide Again
-    ↓
-Execute or Decompose
-    ↓
-...
-```
-
-This creates a **deferred, recursive planning process**.
-
-The system therefore does not require every possible workflow to be encoded by the developer in advance.
-
-> **The developer provides the Runtime.
-> The LLM determines the task structure.**
+| Capability | Details |
+| --- | --- |
+| **Live progress streaming** | SSE-based streaming updates and task tree animation keep execution transparent |
+| **Independent verification** | Delivery is checked by an independent verification pass instead of "self-declaring done" |
+| **Soft interruption** | Request a stop at any time while preserving progress and context |
+| **Dark / light theme** | Modern web UI for different preferences |
 
 ---
 
-# LLM-Native Orchestration
+## More Capabilities
 
-Fongleevis-agent treats the LLM as the reasoning core of the Runtime rather than merely an API component inside a predefined workflow.
+| Area | What's supported |
+| --- | --- |
+| **Image understanding** | Upload images in chat or pass image URLs for on-demand analysis; built-in SSRF protection against internal network targets |
+| **Office document processing** | Local structured parsing of PDF / DOCX / PPTX / XLSX (text, tables, formulas, plus potential-risk hints); generate documents as deliverables |
+| **Model media endpoints** | Gateway-level text-to-image, audio transcription, TTS, and video generation interfaces for upper-layer integrations (depends on your model provider) |
+| **Safety & protection** | Predefined safety rules (restricted paths, read-only paths, custom rules) + ConfigGuard tamper protection + auto-generated random secrets |
+| **Portable deployment** | PyInstaller standalone packages (no Python install required); Windows / Linux; binds to loopback with automatic port fallback |
 
-```text
-User Goal
-    │
-    ▼
-┌──────────────────────┐
-│    Agent Runtime     │
-│                      │
-│ Task Orchestration   │
-│ Context Management   │
-│ Execution State      │
-│ Tool Management      │
-└──────────┬───────────┘
-           │
-           ▼
-      LLM Reasoning
-           │
-           ▼
-   Execute / Decompose
-           │
-           ▼
-      Observe Result
-           │
-           └───────────────► Continue
-```
-
-The orchestration structure can therefore emerge dynamically from the task itself.
-
-This is fundamentally different from encoding a workflow first and asking the LLM to fill in the individual steps.
+Safety is designed around **"don't interrupt me"**: use **predefined rules** (restricted directories, read-only directories, or custom safety rules) to specify **what must not be done** — **beyond that, it won't keep nagging you for approvals and will run quietly until the task is done.**
 
 ---
 
-# Beyond the Agent Harness
+## Quick Start
 
-Agent Harnesses increasingly focus on making Agents reliable by providing:
+### Option A: Download a Release Package (easiest, no Python needed)
 
-* tools
-* execution environments
-* feedback loops
-* verification
-* permissions
-* constraints
-* observability
+1. Download the archive for your platform from [Releases](https://github.com/x0x0x8x/FongleevisHarness/releases) (`FongleevisHarness-<version>-windows-x64.zip` for Windows, `FongleevisHarness-<version>-linux-x64.tar.gz` for Linux) and extract it.
+2. Run `FongleevisHarness.exe` (Windows) or `./FongleevisHarness` (Linux).
+   - Starts a local server automatically (binds `127.0.0.1`, default port `5000` with automatic fallback if occupied) and opens your browser.
+   - All runtime data is written to the sibling `data/` folder; **uninstalling is just stopping the process and deleting the extracted folder** — no registry keys or Windows services left behind.
+3. Add your model API key: edit it in the web Config Manager page, or directly in `data/config.json` (the placeholder key guard lifts automatically once a real key is set, no restart needed).
 
-Fongleevis-agent addresses a complementary problem.
+### Option B: Run from Source with One-Click Scripts
 
-> **A Harness shapes the environment in which an Agent works.
-> Fongleevis-agent also dynamically shapes the computational structure of the problem the Agent has to solve.**
+<details>
+<summary><b>Click to expand: Windows / Linux startup scripts & manual install commands</b></summary>
 
-Conceptually:
+**Windows**
 
-```text
-                         Complex Goal
-                              │
-                              ▼
-                ┌──────────────────────────┐
-                │   Fongleevis Runtime     │
-                │                          │
-                │ Hierarchical Decomposition│
-                │ Context Isolation         │
-                │ Recursive Orchestration   │
-                │ Result Aggregation        │
-                └────────────┬─────────────┘
-                             │
-                             ▼
-                       Execution Layer
-                             │
-                  ┌──────────┼──────────┐
-                  ▼          ▼          ▼
-                Tools     Feedback   Verification
-                             │
-                             ▼
-                            LLM
-```
-
-The distinction is not that one replaces the other.
-
-The distinction is where the system applies structure:
-
-> **Harnesses improve the conditions under which an Agent executes.
-> Fongleevis-agent focuses heavily on structuring the task itself.**
-
----
-
-# Failure Containment
-
-The hierarchical structure also creates natural boundaries around execution.
-
-```text
-                         Root
-                    ┌─────┼─────┐
-                    ▼     ▼     ▼
-                    A     B     C
-                   / \   / \    │
-                  A1 A2 B1 B2   C1
-                     │
-                    A2a
-                     │
-                    A2a1
-```
-
-An execution failure, incorrect assumption, or excessive context accumulation can be associated with a specific branch rather than being inherently coupled to the entire execution history.
-
-The same hierarchy therefore provides boundaries for:
-
-* context
-* execution state
-* reasoning responsibility
-* failure diagnosis
-* local recovery
-
-> **The task tree is not only an orchestration structure.
-> It is also a containment structure.**
-
----
-
-# Context Management
-
-Context is treated as a Runtime resource rather than simply a property of the LLM.
-
-The Runtime determines:
-
-* what information should be retained
-* what information should be passed to a child
-* what information is relevant to the current node
-* what historical information can be compressed
-* which information belongs to a different execution branch
-
-The basic model is:
-
-```text
-Parent Context
-      │
-      ▼
-Context Analysis
-      │
-      ▼
-Relevant Information
-      │
-      ▼
-Child Context
-      │
-      ▼
-Local Execution
-```
-
-This allows the Runtime to avoid treating the entire task history as equally relevant to every reasoning step.
-
----
-
-# Independent Security Enforcement
-
-Autonomous execution introduces a fundamental distinction between:
-
-> **What the Agent wants to do**
-
-and:
-
-> **What the system allows it to do**
-
-Fongleevis-agent therefore keeps security enforcement outside the Agent's reasoning authority.
-
-```text
-Agent Decision
-      │
-      ▼
- Tool Request
-      │
-      ▼
-Security Layer
-   │          │
-   │          └──────────────┐
-   ▼                         ▼
-Allowed                   Sensitive
-   │                         │
-   ▼                         ▼
-Execute                  Human Review
-```
-
-The Agent can request an operation.
-
-It cannot redefine the policies governing that operation.
-
-Sensitive operations can be presented to the user for explicit approval or rejection.
-
-> **The Agent controls decisions.
-> The security layer controls authority.**
-
-This is particularly important when the Runtime is allowed to interact with real files, shells, and external environments.
-
----
-
-# Structural Observability
-
-Traditional Agent interfaces tend to represent execution as a conversation:
-
-```text
-User
- ↓
-Thinking
- ↓
-Tool
- ↓
-Observation
- ↓
-Thinking
-```
-
-Fongleevis-agent exposes the **execution structure itself**.
-
-```text
-                                Goal
-                                  │
-                 ┌────────────────┼────────────────┐
-                 ▼                ▼                ▼
-             Research           Build            Deploy
-                 │                │
-            ┌────┴────┐       ┌───┴───┐
-            ▼         ▼       ▼       ▼
-          Search    Analyze  Backend   UI
-                      │                │
-                      ▼           ┌────┴────┐
-                   Compare         ▼         ▼
-                                State    Components
-                                            │
-                                       ┌────┴────┐
-                                       ▼         ▼
-                                     Test     Refactor
-```
-
-Users can observe:
-
-* how a goal was decomposed
-* which node is currently executing
-* which branches are complete
-* which branches are still active
-* where execution failed
-* how subtasks relate to one another
-* how deeply a particular task has been decomposed
-
-This makes orchestration a visible part of the Agent experience rather than an opaque internal loop.
-
----
-
-# Built by the Agent
-
-The current frontend is itself part of the project's autonomous development story.
-
-The current interface and task-tree visualization were implemented with the assistance of Fongleevis-agent itself.
-
-This creates a useful demonstration of the Runtime's intended purpose:
-
-> **The Agent is not only being demonstrated by the interface.
-> The Agent is also being used to build the interface.**
-
----
-
-# Real Environment Execution
-
-Fongleevis-agent is designed to operate in real environments rather than only generate textual answers.
-
-The Agent can interact with the environment through Tools:
-
-```text
-Agent Decision
-      │
-      ▼
-   Tool Call
-      │
-      ▼
-Real Environment
-      │
-      ▼
-   Result
-      │
-      └──────────► Agent
-```
-
-Current execution support includes:
-
-* Windows
-* Linux
-* Shell operations
-* File and environment interaction through the Runtime's tool system
-
-The architecture is designed around the assumption that useful autonomous systems must eventually be able to **inspect, modify, test, and operate on real environments**.
-
----
-
-# Multi-Provider LLM Gateway
-
-The Runtime includes a unified LLM access layer.
-
-```text
-                    Agent Runtime
-                         │
-                      Gateway
-                         │
-          ┌──────────────┼──────────────┐
-          ▼              ▼              ▼
-        Provider A    Provider B    Provider C
-          │              │              │
-          └──────────────┼──────────────┘
-                         ▼
-                    Local Models
-```
-
-The gateway provides a consistent interface for:
-
-* multiple LLM providers
-* model switching
-* request management
-* retry handling
-* streaming
-* provider abstraction
-
-The orchestration layer does not need to be tightly coupled to a single model provider.
-
----
-
-# Architecture
-
-```text
-                              User Goal
-                                  │
-                                  ▼
-                       ┌───────────────────┐
-                       │   Agent Runtime   │
-                       └─────────┬─────────┘
-                                 │
-                         LLM-driven Planning
-                                 │
-                                 ▼
-                    Adaptive Task Tree
-                                 │
-                 ┌───────────────┼───────────────┐
-                 ▼               ▼               ▼
-              Task Node       Task Node       Task Node
-                 │               │               │
-          ┌──────┴──────┐        │          ┌────┴────┐
-          ▼             ▼        ▼          ▼         ▼
-       Execute       Decompose Execute   Decompose  Execute
-                         │
-                    ┌────┴────┐
-                    ▼         ▼
-                  Child     Child
-                    │
-                 Decompose
-                    │
-                   ...
-                                 │
-                                 ▼
-                         Local Context
-                                 │
-                                 ▼
-                            Executor
-                                 │
-                                 ▼
-                         Real Environment
-                                 │
-                                 ▼
-                       Security Enforcement
-                                 │
-                                 ▼
-                         Result Aggregation
-                                 │
-                                 ▼
-                           Parent Node
-```
-
-The Runtime separates several concerns that are often coupled inside a single Agent loop:
-
-| Layer             | Responsibility                                   |
-| ----------------- | ------------------------------------------------ |
-| **Reasoning**     | Determine what should be done                    |
-| **Orchestration** | Determine how the task should be structured      |
-| **Context**       | Determine what information a node should receive |
-| **Execution**     | Perform operations through Tools                 |
-| **Security**      | Determine what operations are authorized         |
-| **Aggregation**   | Propagate completed work through the hierarchy   |
-| **Visualization** | Expose execution structure to the user           |
-
----
-
-# Current Capabilities
-
-### Core Runtime
-
-* ✅ LLM-native Agent Runtime
-* ✅ Adaptive Hierarchical Task Orchestration
-* ✅ Recursive Task Decomposition
-* ✅ Dynamic Non-uniform Task Trees
-* ✅ LLM-driven Task Planning
-* ✅ Task-local Execution Context
-* ✅ Adaptive Context Filtering
-* ✅ Result Aggregation
-* ✅ Execution State Management
-
-### Execution
-
-* ✅ Shell Tool
-* ✅ Windows Environment
-* ✅ Linux Environment
-* ✅ Real Environment Execution
-* ✅ Tool Execution Loop
-* ✅ Streaming Support
-* ✅ Retry Mechanism
-
-### Safety
-
-* ✅ Tool Security Control
-* ✅ Independent Security Enforcement
-* ✅ Sensitive Operation Review
-* ✅ Human Approval / Rejection
-
-### LLM Infrastructure
-
-* ✅ Multi-provider LLM Gateway
-* ✅ Model Abstraction
-* ✅ Provider-independent Runtime
-* ✅ Streaming / Non-streaming Execution
-
-### Interface
-
-* ✅ Task Tree Visualization
-* ✅ Live Execution State
-* ✅ Task Tree Animation
-* ✅ Execution Monitoring
-* ✅ Modern Web UI
-* ✅ Dark / Light Interface
-
----
-
-# UI Showcase
-
-The frontend visualizes the Runtime's internal task structure rather than presenting execution as a flat conversation.
-
-![Task Tree Animation 1](images/tree_model1.png)
-
-![Task Tree Animation 2](images/tree_model2.png)
-
-The interface is designed to make autonomous execution understandable without exposing the model's private reasoning process.
-
----
-
-# Roadmap
-
-## Adaptive Skill System
-
-The next stage is to make capabilities themselves dynamically extensible.
-
-Planned capabilities:
-
-* dynamic Skill creation
-* Skill loading and unloading
-* capability modularization
-* Agent-generated Skills
-* runtime capability evolution
-
-The long-term goal is for the Agent to be able to construct and extend capabilities when existing primitives are insufficient.
-
----
-
-## Long-Term Memory
-
-A persistent memory system is planned for information that should survive beyond an individual task or session.
-
-The design direction includes:
-
-* long-term memory
-* associative relationships
-* memory-strength updates
-* deep memory retrieval
-* persistent experience accumulation
-
-The planned system is intended to be a **memory system rather than a conventional knowledge base**.
-
-Domain knowledge and external information sources can instead be introduced through Skills.
-
----
-
-# Design Principles
-
-## Structure Before Intelligence
-
-A more capable model does not automatically solve poor task organization.
-
-Complexity should be structured before it is delegated to a single reasoning step.
-
----
-
-## Complexity Determines Depth
-
-The Runtime should not impose a fixed decomposition depth.
-
-Simple tasks should remain simple.
-
-Complex tasks should acquire additional structure only where that complexity actually exists.
-
-> **Depth is a consequence of complexity, not a configuration parameter.**
-
----
-
-## Context Is a Resource
-
-More context is not necessarily better context.
-
-The important question is not:
-
-> How much context can the model accept?
-
-It is:
-
-> **What context does this reasoning step actually need?**
-
----
-
-## Localize Complexity
-
-When a task becomes more complex, increase the structure of the task rather than forcing every reasoning step to carry the entire problem.
-
----
-
-## Localize Information Loss
-
-Long-running execution will eventually require context management.
-
-The architecture therefore attempts to ensure that context compression occurs within the smallest practical execution scope.
-
-> **Do not compress the entire task when only one branch has become large.**
-
----
-
-## Runtime Over Workflow
-
-The goal is not to encode every possible workflow.
-
-The goal is to provide a Runtime in which an LLM can dynamically construct the appropriate execution structure for the task at hand.
-
----
-
-## Intelligence With Boundaries
-
-The Agent should have substantial autonomy over reasoning and planning while remaining constrained by explicit Runtime and security boundaries.
-
----
-
-# Quick Start
-
-## Requirements
-
-* Python 3.10+ (clean-clone verified on Windows Python 3.13 and Ubuntu Linux Python 3.14)
-* Windows or Linux
-* LLM API key (required only for actual model conversations; the server, UI, config and health endpoints start without it)
-* Linux only: `python3-venv` / `ensurepip` installed (Ubuntu/Debian: `sudo apt install -y python3-venv`)
-
-All dependencies are isolated in a root-level `.venv` virtual environment — nothing is installed into your global Python. Dependency installation uses PyPI by default; to use a mirror (e.g. in China), set `PIP_INDEX_URL` or pass `-i` in manual mode:
-
-```bash
-# Example: use Tsinghua PyPI mirror for automated install
-PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple python launcher.py
-```
-
-## One-Click Startup (recommended)
-
-### Windows
-
-Double-click:
-
-```text
+```bat
+git clone https://github.com/x0x0x8x/FongleevisHarness.git
+cd FongleevisHarness
 start_for_windows.bat
 ```
 
-(or run `python launcher.py`)
-
-### Linux
+**Linux**
 
 ```bash
+git clone https://github.com/x0x0x8x/FongleevisHarness.git
+cd FongleevisHarness
 chmod +x start_for_linux.sh
 ./start_for_linux.sh
 ```
 
-The startup script automatically:
+The one-click scripts create `.venv`, install dependencies, generate random keys in `fastapi_framework/.env`, and start the server.
+Then fill in a real model API key in the web Config Manager page (or `fastapi_framework/app/agent/api/config.json`).
 
-1. checks Python >= 3.10 and `venv`/`ensurepip` support
-2. creates `.venv` in the repository root if missing
-3. installs `requirements_windows.txt` / `requirements_linux.txt` into `.venv` (skipped on later runs unless the requirements file changes)
-4. generates `fastapi_framework/.env` with a random `SFA_SECRET_KEY` if missing (an existing valid key is never overwritten)
-5. starts `run.py` on port `5000` (override with environment variable `PORT`, e.g. `PORT=8000 python launcher.py`)
-
-If dependency installation fails, startup aborts immediately with a non-zero exit code instead of launching with a broken environment.
-
-Then open:
-
-```text
-http://localhost:5000/agent
-```
-
-Health check endpoint:
-
-```text
-http://127.0.0.1:5000/agent/health
-```
-
----
-
-## Manual Startup
-
-From the repository root, create and activate a root `.venv` first:
+To install dependencies manually:
 
 ```bash
-# Windows (PowerShell)
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-
-# Linux / macOS (bash/zsh)
-python3 -m venv .venv
-source .venv/bin/activate
+# Windows: .venv\Scripts\activate     Linux: source .venv/bin/activate
+pip install -r requirements_windows.txt   # Linux: requirements_linux.txt
 ```
 
-Install dependencies inside `.venv` (choose one per OS):
+</details>
 
-```bash
-# Windows
-python -m pip install -r requirements_windows.txt
-
-# Linux
-python -m pip install -r requirements_linux.txt
-
-# Optional mirror:
-# python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements_linux.txt
-```
-
-Create `fastapi_framework/.env` with a strong random secret (startup intentionally fails fast if `SFA_SECRET_KEY` is missing):
-
-```bash
-# 1. Copy template
-# Windows:
-copy fastapi_framework\.env.example fastapi_framework\.env
-# Linux / macOS:
-# cp fastapi_framework/.env.example fastapi_framework/.env
-
-# 2. Write a fresh random secret directly into .env (run inside .venv or system python)
-python -c "import secrets, pathlib; p = pathlib.Path('fastapi_framework/.env'); s = p.read_text(encoding='utf-8'); import re; p.write_text(re.sub(r'SFA_SECRET_KEY=.*', 'SFA_SECRET_KEY=' + secrets.token_hex(32), s, count=1), encoding='utf-8')"
-```
-
-Configure the LLM API key in `fastapi_framework/app/agent/api/config.json` (or edit it later in the web UI config manager at `http://localhost:5000/agent` — config edits take effect without restarting):
-
-```json
-{
-  "ai_router": {
-    "auth": {
-      "deepseek1": "YOUR_DEEPSEEK_API_KEY"
-    }
-  }
-}
-```
-
-Notes:
-- Directory settings in `config.json` use relative paths (`./agentspace`, `./temp`, `./log`, `./model_cache`, `./docstore_data`) resolved against the working directory; starting via `run.py` or `launcher.py` from the repo root keeps them at the repo root. No machine-specific drive letters are needed.
-- Until a real API key replaces `YOUR_DEEPSEEK_API_KEY`, the built-in **ConfigGuard** intentionally blocks session endpoints with `503 config_env_mismatch` (pages, static assets, `/agent/config*`, `/agent/skills` and `/agent/health` remain accessible). Fill in a valid key and it unblocks automatically (file content fingerprint based, no restart needed).
-- Optional local embedding: without `sentence-transformers` installed, memory encoding automatically falls back to a built-in hash encoder. To enable local bge-m3, install CPU torch + `sentence-transformers` into `.venv` (see commented lines in requirements).
-- Optional dynamic skills (`browser` via `nodriver`, `mobile_ctrl` via `adbutils`) are disabled by default and can be enabled later after installing their packages into `.venv`.
-- Management password for verify/skill endpoints defaults to `123456` and can be overridden via environment variable `AGENT_ADMIN_PASSWORD`.
-
-Start the Runtime (make sure `.venv` is activated):
-
-```bash
-python run.py
-```
-
-Or start it with the root venv python directly (no activation needed):
-
-```bash
-# Windows
-.venv\Scripts\python.exe run.py
-# Linux / macOS
-.venv/bin/python run.py
-```
-
-Then open `http://localhost:5000/agent`.
-
-Optional headless CLI mode (no HTTP server):
-
-```bash
-python fastapi_framework/main_agent.py
-```
+> [!NOTE]
+> Local embedding works out of the box with a lightweight built-in hash encoder fallback. For local `bge-m3` semantic embeddings, additionally install CPU PyTorch and `sentence-transformers` into `.venv`.
 
 ---
 
-## Standalone Release Package (no Python required on target machine)
+## License & Commercial
 
-PyInstaller `--onedir` portable packages run on machines without Python installed. PyInstaller **cannot cross-compile**: build the Windows `.exe` on Windows and the Linux binary on Linux (CI workflow `.github/workflows/release.yml` builds both on tag push `v*` and attaches archives to the GitHub Release).
-
-Build locally (run inside a fresh venv with dependencies installed):
-
-```bash
-# Windows (PowerShell)
-python -m venv .venv-build
-.venv-build\Scripts\python.exe -m pip install -r requirements_windows.txt pyinstaller
-.venv-build\Scripts\python.exe packaging\build_release.py
-
-# Linux
-python3 -m venv .venv-build
-.venv-build/bin/python -m pip install -r requirements_linux.txt pyinstaller
-.venv-build/bin/python packaging/build_release.py
-```
-
-Outputs are written to `release_dist/`:
-- Windows: `FongleevisHarness-windows-x64-*.zip`
-- Linux: `FongleevisHarness-linux-x64-*.tar.gz` (glibc compatibility follows the build machine; for older distros build on `ubuntu-22.04`, which CI uses)
-
-### Using the portable package
-
-Unzip anywhere (paths with spaces are fine) and double-click `FongleevisHarness` (`FongleevisHarness.exe` on Windows):
-- Listens on `http://127.0.0.1:5000/agent` by default (auto-increments port if occupied) and opens the browser automatically (`--no-browser` to disable, `PORT`/`--port` to override).
-- Creates and uses a sibling **`data/`** directory for **all writable state**: `config.json`, `.env` (auto-generated random `SFA_SECRET_KEY`), `skills/`, `ai_memory.db`, `faiss_index/`, `docstore_data/`, `log/`, `model_cache/`, `agentspace/`.
-- First run seeds `data/config.json` and `data/skills/` from read-only templates; subsequent restarts **never overwrite** your edited config or skills. External skills still support cross-package imports (`from ...agent_config import ...`).
-- **Upgrading**: replace `FongleevisHarness.exe` (or ELF binary) and `_internal/` with the new version, and keep your existing `data/` directory.
-- Fill in a real API key in `data/config.json` or the web Config Manager (default `YOUR_DEEPSEEK_API_KEY` intentionally triggers ConfigGuard `503` until replaced).
-- Health/self-check without starting the server: run `FongleevisHarness --self-test` (verifies external paths, PDF/DOCX/YAML libs, memory SQLite/FAISS, shell and fileio skills). Note: optional browser/mobile skills that require extra packages (`nodriver`, `adbutils`) or external programs (`node`) are disabled by default and not bundled in the base binary.
-
----
-
-# Environment
-
-### Primary
-
-* Windows
-
-### Compatible
-
-* Linux
-
----
-
-# License & Commercial
-
-Fongleevis-agent is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
+Fongleevis-agent is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** ([`LICENSE`](LICENSE)).
 
 AGPL-3.0 is intended to keep modifications and network-accessible deployments within the same open-source licensing model.
 
@@ -1131,56 +242,8 @@ Available for:
 
 ---
 
-# Author's Note
-
-Fongleevis-agent started from a simple question:
-
-> **If LLMs are becoming increasingly capable, what prevents them from reliably handling much larger and longer-running tasks?**
-
-The answer is not always a more capable model.
-
-Sometimes the problem is how the task is organized.
-
-A highly capable LLM can still struggle when it is forced to maintain a single continuously growing execution history containing every decision, observation, subproblem, and unrelated piece of information.
-
-This project therefore explores a different direction:
-
-> **Instead of continuously expanding one Agent's context, recursively structure the problem and isolate the reasoning required at each level.**
-
-The task tree is the core of this idea.
-
-It is not merely a convenient way to display subtasks.
-
-It is the Runtime's primary mechanism for controlling:
-
-* cognitive load
-* context boundaries
-* execution structure
-* information propagation
-* failure containment
-* long-horizon complexity
-
-The tree is intentionally **dynamic and non-uniform**.
-
-A task can be executed directly when it is sufficiently atomic, or recursively decomposed when the LLM determines that further structure is necessary.
-
-As a result, the Runtime does not need to decide the final depth of a task before execution begins.
-
-> **Simple work stays shallow.
-> Complex work grows structure where it needs it.**
-
-This leads to the central thesis of the project:
-
-> **Don't make the Agent's context scale with the complexity of the task.
-> Make the structure of the Runtime scale with the complexity of the task.**
-
-The long-term goal is not simply to build another Agent with more tools.
-
-It is to explore whether autonomous intelligence can be made more capable and controllable by giving it a better computational structure for reasoning and execution.
-
-> **Don't make the context bigger.
-> Make the problem smaller.**
-
+> **Don't make the context bigger. Make the problem smaller.**
+>
 > **Complexity is not a problem to be solved, but a structure to be organized.**
-
-— Fongleevis
+>
+> — Fongleevis
