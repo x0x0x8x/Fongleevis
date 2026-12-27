@@ -263,6 +263,83 @@ def is_audio_model(model_alias: str) -> bool:
     return config.get("api_type") in ["audio_transcriptions", "audio_speech"]
 
 
+def is_image_model(model_alias: str) -> bool:
+    config = _get_ai_router_config().get("models", {}).get(model_alias, {})
+    return config.get("api_type") == "image_generations"
+
+
+def is_tts_model(model_alias: str) -> bool:
+    config = _get_ai_router_config().get("models", {}).get(model_alias, {})
+    return config.get("api_type") == "audio_speech"
+
+
+def is_asr_model(model_alias: str) -> bool:
+    config = _get_ai_router_config().get("models", {}).get(model_alias, {})
+    return config.get("api_type") == "audio_transcriptions"
+
+
+def is_video_model(model_alias: str) -> bool:
+    config = _get_ai_router_config().get("models", {}).get(model_alias, {})
+    return config.get("api_type") == "video_generations"
+
+
+def get_multimodal_capabilities(model_alias: str) -> Dict[str, bool]:
+    """读取模型 multimodal 能力标记（image/audio/video/document/output_audio）"""
+    config = _get_ai_router_config().get("models", {}).get(model_alias, {})
+    multimodal = config.get("multimodal")
+    if not isinstance(multimodal, dict):
+        return {}
+    return {k: bool(v) for k, v in multimodal.items()}
+
+
+def supports_multimodal(model_alias: str, capability: str) -> bool:
+    """判断模型某类多模态输入能力是否开启（image / video / audio / document ...）"""
+    return bool(get_multimodal_capabilities(model_alias).get(capability, False))
+
+
+_MULTIMODAL_CAP_ORDER = ("image", "audio", "video", "document", "output_audio")
+_MULTIMODAL_CAP_LABELS = {
+    "image": "图片输入（image）",
+    "audio": "音频输入（audio）",
+    "video": "视频输入（video）",
+    "document": "原生文档输入（document）",
+    "output_audio": "音频输出（output_audio）",
+}
+
+
+def get_model_multimodal_prompt(model_alias: str) -> str:
+    """
+    生成给 LLM 的「当前模型多模态能力」提示词（供 agent 按当前模型动态注入系统提示）。
+
+    唯一能力来源：转发层模型管理 config.json 中
+    ai_router.models.<model_alias>.multimodal 的标记；只如实声明开启/未开启项，
+    不在此处写死模型名或能力。不同模型/切换模型后调用会返回对应结果。
+    """
+    caps = get_multimodal_capabilities(model_alias)
+    header = f"【当前模型多模态能力（模型：{model_alias}，由模型转发层配置提供）】"
+    if not caps:
+        return (
+            f"{header}\n"
+            "- 未找到该模型的多模态配置，视为未开启任何多模态能力；"
+            "不要假设自己可以接收或理解图片/音频/视频/原生文档。"
+        )
+    enabled = [k for k in _MULTIMODAL_CAP_ORDER if caps.get(k)]
+    disabled = [k for k in _MULTIMODAL_CAP_ORDER if not caps.get(k)]
+    lines = [header]
+    if enabled:
+        lines.append("- 已开启：" + "、".join(_MULTIMODAL_CAP_LABELS[k] for k in enabled))
+    else:
+        lines.append("- 当前未开启任何多模态输入/输出能力。")
+    if disabled:
+        lines.append("- 未开启：" + "、".join(_MULTIMODAL_CAP_LABELS[k] for k in disabled))
+    lines.append(
+        "- 能力说明仅代表模型自身能否接收/输出对应媒体；外部媒体文件不会自动出现在上下文，"
+        "需要用户提供或通过运行时媒体索要工具附加后才能看到/听到。"
+        "未开启的能力切勿假设可用，也不要尝试理解对应媒体。"
+    )
+    return "\n".join(lines)
+
+
 def list_models_by_type(api_type: str = None) -> List[str]:
     models = _get_ai_router_config().get("models", {})
     if api_type:

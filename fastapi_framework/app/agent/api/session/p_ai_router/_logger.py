@@ -14,6 +14,10 @@ import re
 import os
 
 from ._config import GATEWAY_CONFIG, log
+try:
+    from ...agent_config import resolve_platform_path
+except Exception:  # pragma: no cover - 独立运行时不依赖 agent_config
+    resolve_platform_path = None
 
 def extract_message_content(message: Dict[str, Any], max_len: int = 300) -> str:
     if max_len == 0:
@@ -108,6 +112,48 @@ def extract_delta_text(delta: Dict[str, Any]) -> str:
     return ""
 
 
+_SANITIZE_URL_MAX_LEN = 200
+
+
+def _sanitize_media_url(url: str) -> str:
+    if url.startswith("data:"):
+        head = url.split(",", 1)[0]
+        return f"{head},<omitted {len(url)} chars>"
+    if len(url) > _SANITIZE_URL_MAX_LEN:
+        return url[:_SANITIZE_URL_MAX_LEN] + f"...<truncated total {len(url)} chars>"
+    return url
+
+
+def sanitize_for_log(value: Any) -> Any:
+    """
+    日志脱敏：返回新结构（不改动原对象），把多模态内联 base64 替换为占位说明，
+    避免 data URL / input_audio.data / b64_json 撑爆控制台与 jsonl 日志。
+    纯文本消息内容保持原样，不影响原有日志可读性。
+    """
+    if isinstance(value, list):
+        return [sanitize_for_log(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    utype = value.get("type")
+    out: Dict[str, Any] = {}
+    for key, item in value.items():
+        if utype in ("image_url", "video_url", "audio_url") and key == utype and isinstance(item, dict):
+            item_copy = dict(item)
+            if isinstance(item_copy.get("url"), str):
+                item_copy["url"] = _sanitize_media_url(item_copy["url"])
+            out[key] = item_copy
+        elif utype == "input_audio" and key == "input_audio" and isinstance(item, dict):
+            item_copy = dict(item)
+            if isinstance(item_copy.get("data"), str):
+                item_copy["data"] = f"<omitted {len(item_copy['data'])} chars base64>"
+            out[key] = item_copy
+        elif key == "b64_json" and isinstance(item, str) and len(item) > 120:
+            out[key] = f"<omitted {len(item)} chars base64>"
+        else:
+            out[key] = sanitize_for_log(item)
+    return out
+
+
 def get_default_log_path() -> Path:
     """
     获取默认日志路径
@@ -131,6 +177,9 @@ def get_log_path_from_config() -> Path:
     # 从配置中获取 logging 配置
     logging_config = GATEWAY_CONFIG.get("logging", {})
     log_path_config = logging_config.get("persist_path", "")
+    if resolve_platform_path is not None:
+        # 非 Windows 忽略配置里的 Windows 盘符路径，回退到默认日志目录
+        log_path_config = resolve_platform_path(log_path_config, fallback="") or ""
 
     if log_path_config:
         # 如果是绝对路径
@@ -276,7 +325,7 @@ class DebugRequestLogger:
             "model": model,
             "stream": stream,
             "thinking_enabled": thinking_enabled,
-            "messages": messages,
+            "messages": sanitize_for_log(messages),
             "tools": tools,
         }
 
@@ -505,7 +554,7 @@ class DebugRequestLogger:
         if not isinstance(response_data, dict):
             return
 
-        persist_data["response"] = response_data
+        persist_data["response"] = sanitize_for_log(response_data)
 
         choices = response_data.get("choices", [])
         if choices:
@@ -581,10 +630,11 @@ def log_request_to_file(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
+    safe_body = sanitize_for_log(body)
     with open(log_path, 'a', encoding='utf-8') as f:
         f.write(f"\n{'=' * 60}\n")
         f.write(f"Timestamp: {timestamp}\n")
         f.write(f"URL: {url}\n")
         f.write(f"Headers:\n{json.dumps(headers, indent=2, ensure_ascii=False)}\n")
-        f.write(f"Body:\n{json.dumps(body, indent=2, ensure_ascii=False)}\n")
+        f.write(f"Body:\n{json.dumps(safe_body, indent=2, ensure_ascii=False)}\n")
         f.write(f"{'=' * 60}\n")

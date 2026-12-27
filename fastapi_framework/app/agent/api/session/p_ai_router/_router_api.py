@@ -2,13 +2,14 @@
 _router_api.py
 高层对外API实现
 分层规范：
-1. /v1/chat/completions     → 纯文本对话（复用现有链路）
+1. /v1/chat/completions     → 对话（纯文本 str 与多模态内容块数组 content 兼容，按模型 multimodal 能力放行）
 2. /v1/embeddings           → 向量生成独立通路
 3. /v1/rerank               → 重排序独立通路
-4. /v1/multimodal/chat      → VLM图文问答【预留】
-5. /v1/images/generations   → 文生图【预留】
-⚠️ 链路互相隔离，不复用处理逻辑
-⚠️ 客户端禁止在chat接口传入多媒体数组content
+4. /v1/images/generations   → 文生图（独立协议：JSON → JSON）
+5. /v1/audio/speech         → 文字转语音（独立协议：JSON → 二进制音频）
+6. /v1/audio/transcriptions → 语音转写（独立协议：multipart/form-data 上传）
+7. /v1/videos/generations   → 视频生成（独立协议：异步任务，支持前台主动轮询与后台轮询便捷版）
+⚠️ 生成/转写类协议与 chat 链路互相隔离，不复用转发逻辑
 """
 import json
 import time
@@ -18,22 +19,34 @@ from typing import (
     Optional, Union, List, Dict, Any, Callable, Generator, AsyncGenerator
 )
 
-from ...agent_config import get_config
-from ._config import log, GATEWAY_CONFIG, is_chat_model, is_embedding_model, is_rerank_model
+from ...agent_config import get_config, resolve_platform_path
+from ._config import (
+    log, GATEWAY_CONFIG,
+    is_chat_model, is_embedding_model, is_rerank_model,
+    is_image_model, is_tts_model, is_asr_model, is_video_model,
+    get_multimodal_capabilities,
+)
 from ._exceptions import InvalidParamError, ModelNotFoundError
 from ._http_client import _stream_request, _fake_stream_response, _nonstream_request
 from ._embedding_rerank import create_embedding, rerank
-# 多媒体模块，仅预留，暂不启用
-# from ._multimodal import (
-#     multimodal_chat_handler,
-#     image_generate_handler,
-#     audio_transcribe_handler,
-#     tts_generate_handler
-# )
+from ._logger import sanitize_for_log
+from ._media_schema import validate_media_content_array, collect_required_capabilities
+from ._multimodal import (
+    image_generate_handler,
+    tts_generate_handler,
+    video_generate_handler,
+    video_submit_handler,
+    video_query_handler,
+    audio_transcribe_handler,
+)
 from ...common_logger import CommonLogger, create_logger
 
 test = get_config("ai_router.gateway.log_level")
-gl_logger:CommonLogger = create_logger(module_name="ai_router", log_level=get_config("ai_router.gateway.log_level"), log_dir=get_config("ai_router.logging.persist_path"))
+gl_logger:CommonLogger = create_logger(
+    module_name="ai_router",
+    log_level=get_config("ai_router.gateway.log_level"),
+    log_dir=resolve_platform_path(get_config("ai_router.logging.persist_path"), fallback="") or None,
+)
 
 # =========================================================
 # 内部工具
@@ -46,6 +59,43 @@ def _parse_sse_data(raw_line: str) -> Optional[str]:
     if line.startswith("data: "):
         return line[6:].strip()
     return None
+
+
+def _validate_multimodal_messages(model: str, messages: List[Dict[str, Any]]) -> None:
+    """
+    校验 chat messages 的 content 兼容规则：
+    - content 为 str / None：纯文本，原有行为直接通过；
+    - content 为 list：多模态内容块数组，仅允许 user 消息使用（system/assistant/tool 仍须字符串）；
+      逐块校验结构（text/image_url/video_url/audio_url/input_audio），
+      媒体块要求模型在 config.json 的 multimodal 标记中开启对应能力（image/video/audio）。
+    """
+    if not isinstance(messages, list):
+        raise InvalidParamError("messages 必须是列表")
+    capabilities = get_multimodal_capabilities(model)
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            raise InvalidParamError(f"messages[{idx}] 必须是对象")
+        content = msg.get("content")
+        if content is None or isinstance(content, str):
+            continue
+        if not isinstance(content, list):
+            raise InvalidParamError(f"messages[{idx}].content 必须是字符串或内容块数组")
+        role = msg.get("role")
+        if role != "user":
+            raise InvalidParamError(
+                f"messages[{idx}] (role={role}) 的 content 仅支持字符串，媒体内容块只能出现在 user 消息中"
+            )
+        err = validate_media_content_array(content)
+        if err:
+            raise InvalidParamError(f"messages[{idx}].content 非法: {err}")
+        required = collect_required_capabilities(content)
+        missing = [cap for cap in required if not capabilities.get(cap, False)]
+        if missing:
+            raise InvalidParamError(
+                f"模型 {model} 未开启多模态能力 {missing}，无法发送对应的内容块；"
+                f"请确认 config.json 中 ai_router.models.{model}.multimodal 对应标记为 true，"
+                "或更换支持该能力的模型"
+            )
 
 
 def _build_chat_request_body(
@@ -68,7 +118,7 @@ def _build_chat_request_body(
 ) -> Dict[str, Any]:
     """
     chat/completions 专用body构建
-    【仅用于文本对话通路】
+    兼容纯文本消息与多模态内容块数组消息
     """
     # ===================== 参数校验 =====================
     if not (-2.0 <= presence_penalty <= 2.0):
@@ -82,14 +132,8 @@ def _build_chat_request_body(
     if max_tokens <= 0:
         raise InvalidParamError("max_tokens 必须大于0")
 
-    # 架构约束：chat通路禁止多媒体数组content
-    for msg in messages:
-        cnt = msg.get("content")
-        if isinstance(cnt, list):
-            raise InvalidParamError(
-                "当前接口仅支持纯文本对话，不支持多媒体数组content；"
-                "图文/视频问答请调用 /v1/multimodal/chat"
-            )
+    # content 兼容：纯文本 str 原样通过；多模态内容块数组按模型 multimodal 能力校验后透传
+    _validate_multimodal_messages(model, messages)
 
     # ===================== 组装请求体 =====================
     request_body: Dict[str, Any] = {
@@ -375,7 +419,7 @@ def _chat_completions_nonstream_raw(
     request_body: Dict[str, Any]
 ) -> Dict[str, Any]:
     """【内部私有底层】非流式链路，强制stream=False"""
-    gl_logger.info(msg=f"non-stream req: {request_body}")
+    gl_logger.info(msg=f"non-stream req: {sanitize_for_log(request_body)}")
     start_time = time.time()
 
     def _run_request():
@@ -384,7 +428,7 @@ def _chat_completions_nonstream_raw(
             asyncio.set_event_loop(loop)
             try:
                 result = loop.run_until_complete(_nonstream_request(request_body, False))
-                gl_logger.info(msg=f"non-stream resp: {result}")
+                gl_logger.info(msg=f"non-stream resp: {sanitize_for_log(result)}")
                 return result
             finally:
                 if not loop.is_closed():
@@ -424,7 +468,8 @@ def chat_completions(
 ) -> Dict[str, Any]:
     """
     LLM对话【非流式】 /v1/chat/completions
-    仅支持纯文本消息，多媒体消息禁止调用此接口
+    兼容纯文本（content 为 str）与多模态理解（content 为内容块数组：图文/视频/音频混合输入）；
+    媒体块需模型在 config 中开启对应 multimodal 能力，纯文本路径行为不变
     """
     # 路由校验
     if not is_chat_model(model):
@@ -469,7 +514,8 @@ def chat_completions_stream(
 ) -> Generator[str, None, None]:
     """
     LLM对话【流式】 /v1/chat/completions
-    仅支持纯文本消息，多媒体消息禁止调用此接口
+    兼容纯文本（content 为 str）与多模态理解（content 为内容块数组：图文/视频/音频混合输入）；
+    媒体块需模型在 config 中开启对应 multimodal 能力，纯文本路径行为不变
     """
     start_ts = time.time()
     log(f"[STREAM START] model={model}", "INFO")
@@ -544,23 +590,168 @@ async def rerank_request(
 
 
 # =========================================================
-# 【预留占位】多媒体通路（文本→媒体 / 媒体→文本，暂不启用）
+# 【对外公开接口】多媒体独立协议通路
+# 理解型多模态（图/视频/音频输入）走 chat_completions 的 content 内容块数组；
+# 以下为协议不同的生成/转写类接口：文生图 / TTS / 语音转写 / 视频生成（异步任务）
 # =========================================================
-# async def handle_multimodal_chat(raw_body: Dict[str, Any]):
-#     """
-#     /v1/multimodal/chat
-#     多媒体输入→文本输出（VLM图文/视频问答）
-#     """
-#     return await multimodal_chat_handler(raw_body)
-#
-# async def handle_image_generate(raw_body: Dict[str, Any]):
-#     """/v1/images/generations 文生图"""
-#     return await image_generate_handler(raw_body)
-#
-# async def handle_tts(raw_body: Dict[str, Any]):
-#     """/v1/audio/speech 文字转语音"""
-#     return await tts_generate_handler(raw_body)
-#
-# async def handle_audio_transcribe(form_data):
-#     """/v1/audio/transcriptions 语音转文本"""
-#     return await audio_transcribe_handler(form_data)
+async def generate_image(
+    *,
+    model: str,
+    prompt: str,
+    n: int = 1,
+    size: Optional[str] = None,
+    quality: Optional[str] = None,
+    style: Optional[str] = None,
+    response_format: Optional[str] = None,
+    extra_params: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    /v1/images/generations 文生图（JSON 请求 → JSON 响应）
+    :return: 上游 OpenAI 兼容响应（data 中为 url 或 b64_json）
+    """
+    if not is_image_model(model):
+        raise InvalidParamError(f"{model} 不是文生图模型（api_type 应为 image_generations）")
+    body: Dict[str, Any] = {"model": model, "prompt": prompt, "n": n}
+    if size is not None:
+        body["size"] = size
+    if quality is not None:
+        body["quality"] = quality
+    if style is not None:
+        body["style"] = style
+    if response_format is not None:
+        body["response_format"] = response_format
+    if extra_params and isinstance(extra_params, dict):
+        body.update(extra_params)
+    body["model"] = model
+    body["prompt"] = prompt
+    return await image_generate_handler(body)
+
+
+async def generate_speech(
+    *,
+    model: str,
+    text: str,
+    voice: str,
+    response_format: str = "mp3",
+    speed: Optional[float] = None,
+    extra_params: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """
+    /v1/audio/speech 文字转语音（JSON 请求 → 二进制音频）
+    :param text: 待合成文本（映射上游字段 input）
+    :param voice: 音色名（如 alloy / default）
+    :param response_format: 音频格式 mp3 / opus / aac / flac / wav / pcm
+    :return: 音频二进制 bytes
+    """
+    if not is_tts_model(model):
+        raise InvalidParamError(f"{model} 不是语音合成模型（api_type 应为 audio_speech）")
+    body: Dict[str, Any] = {
+        "model": model,
+        "input": text,
+        "voice": voice,
+        "response_format": response_format,
+    }
+    if speed is not None:
+        body["speed"] = speed
+    if extra_params and isinstance(extra_params, dict):
+        body.update(extra_params)
+    body["model"] = model
+    body["input"] = text
+    return await tts_generate_handler(body)
+
+
+async def transcribe_audio(
+    *,
+    model: str,
+    audio: Union[bytes, bytearray, memoryview],
+    filename: str = "audio.wav",
+    content_type: Optional[str] = None,
+    language: Optional[str] = None,
+    prompt: Optional[str] = None,
+    response_format: str = "json",
+    temperature: Optional[float] = None,
+    extra_fields: Optional[Dict[str, str]] = None,
+) -> Any:
+    """
+    /v1/audio/transcriptions 语音转写（multipart/form-data 上传 → JSON 或文本）
+    :param audio: 音频文件二进制内容
+    :param response_format: json / verbose_json / text / srt / vtt
+    :return: response_format 为 text/srt/vtt 时返回 str，否则返回上游 JSON
+    """
+    if not is_asr_model(model):
+        raise InvalidParamError(f"{model} 不是语音转写模型（api_type 应为 audio_transcriptions）")
+    body: Dict[str, Any] = {
+        "model": model,
+        "audio": audio,
+        "filename": filename,
+        "content_type": content_type,
+        "language": language,
+        "prompt": prompt,
+        "response_format": response_format,
+        "temperature": temperature,
+        "extra_fields": extra_fields,
+    }
+    return await audio_transcribe_handler(body)
+
+
+async def submit_video_generation(
+    *,
+    model: str,
+    prompt: str,
+    extra_params: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    /v1/videos/generations 视频生成 · 异步任务提交（前台主动轮询版第 1 步）
+    返回统一结构: {task_id, status: pending|succeeded|failed, raw_status, video_url, error, raw}
+    后续由调用方自行调用 query_video_generation(model=..., task_id=...) 主动轮询
+    """
+    if not is_video_model(model):
+        raise InvalidParamError(f"{model} 不是视频生成模型（api_type 应为 video_generations）")
+    body: Dict[str, Any] = {"model": model, "prompt": prompt}
+    if extra_params and isinstance(extra_params, dict):
+        body.update(extra_params)
+    body["model"] = model
+    body["prompt"] = prompt
+    return await video_submit_handler(body)
+
+
+async def query_video_generation(
+    *,
+    model: str,
+    task_id: str,
+) -> Dict[str, Any]:
+    """
+    /v1/videos/generations 视频生成 · 任务查询（前台主动轮询版第 N 步）
+    返回统一结构: {task_id, status: pending|succeeded|failed, raw_status, video_url, error, raw}
+    """
+    if not is_video_model(model):
+        raise InvalidParamError(f"{model} 不是视频生成模型（api_type 应为 video_generations）")
+    return await video_query_handler({"model": model, "task_id": task_id})
+
+
+async def generate_video(
+    *,
+    model: str,
+    prompt: str,
+    poll_interval: Optional[float] = None,
+    poll_timeout: Optional[float] = None,
+    extra_params: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    /v1/videos/generations 视频生成 · 后台轮询便捷版：一次调用内部完成 提交 + 轮询直到成功/失败
+    :param poll_interval: 轮询间隔秒（默认读 video_polling.interval 或 5s）
+    :param poll_timeout: 总超时秒（默认读 video_polling.timeout 或 600s），超时抛 UpstreamRequestError 并带 task_id
+    :return: 统一结构 {task_id, status: succeeded|failed, raw_status, video_url, error, raw, polls}
+    """
+    if not is_video_model(model):
+        raise InvalidParamError(f"{model} 不是视频生成模型（api_type 应为 video_generations）")
+    body: Dict[str, Any] = {"model": model, "prompt": prompt}
+    if poll_interval is not None:
+        body["poll_interval"] = poll_interval
+    if poll_timeout is not None:
+        body["poll_timeout"] = poll_timeout
+    if extra_params and isinstance(extra_params, dict):
+        body.update(extra_params)
+    body["model"] = model
+    body["prompt"] = prompt
+    return await video_generate_handler(body)

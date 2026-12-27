@@ -20,7 +20,7 @@ from ._config import (
     log
 )
 from ._limiter import wait_for_rate_limit, rate_limiter
-from ._logger import request_logger, extract_delta_text, log_request_to_file
+from ._logger import request_logger, extract_delta_text, log_request_to_file, sanitize_for_log
 
 # 常量
 BASE_RETRY_DELAY = 1.0
@@ -57,8 +57,7 @@ async def _stream_request(request_body: Dict[str, Any], on_progress: Optional[Ca
         _msgs = body.pop("messages")
         body["messages"] = _msgs
 
-        import json
-        preview = json.dumps(body, ensure_ascii=False)
+        preview = json.dumps(sanitize_for_log(body), ensure_ascii=False)
         print(f"[DEBUG] llm msg:\n", preview)
 
     total_chunk_num = 0
