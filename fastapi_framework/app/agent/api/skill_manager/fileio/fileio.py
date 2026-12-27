@@ -1,10 +1,14 @@
 import os
+import re
+import fnmatch
 import json
 import shutil
 import tempfile
 import platform
 import difflib
 import hashlib
+import codecs
+import io
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Union, List, Dict, Tuple, Any
@@ -18,6 +22,22 @@ import time
 class TimeoutError(Exception):
     """超时异常"""
     pass
+
+
+# 编码无法确定时的「弃权」异常：宁可显式失败并请用户确认，也绝不猜测编码产生乱码。
+# 错误码固定为 -9，供上层工具层/提示词识别为「停止并询问用户」的软信号。
+ENCODING_ABSTAIN_CODE = -9
+
+
+class EncodingAbstainError(UnicodeDecodeError):
+    """文本编码无法可靠判定（启发式冲突或全部候选解码失败）。
+
+    继承 UnicodeDecodeError 以兼容既有 except 分支，但携带独立错误码 -9，
+    让调用方能与普通「编码错误」(-2) 区分，进而向模型发出停止并询问用户的软信号。
+    """
+
+    def __init__(self, message: str, object_bytes: bytes = b""):
+        super().__init__("utf-8", object_bytes, 0, len(object_bytes), message)
 
 
 def timeout_decorator(timeout_seconds: int = 30, operation_type: str = "通用操作"):
@@ -135,6 +155,9 @@ class FileIO:
         self.encoding = encoding
         self.os_type = platform.system()
         self.temp_dir = None
+        # 自动识别结果缓存：path -> {signature, lines, encoding, fallback_from}
+        # 不新增对外参数；同一文件反复读取时直接复用，写回也沿用同一编码。
+        self._detected_encodings: Dict[str, dict] = {}
 
         # 快照系统
         self.snapshot_dir = os.path.join(self.base_dir, ".fileio_snapshots")
@@ -191,6 +214,314 @@ class FileIO:
         except Exception:
             return False
 
+    @staticmethod
+    def _looks_like_text(text: str) -> bool:
+        """拒绝「解码成功但其实读到了二进制」的假阳性结果。"""
+        if not text:
+            return True
+        if "\x00" in text:
+            return False
+        sample = text[:100000]
+        controls = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\t\n\r\f\v")
+        return controls <= max(1, int(len(sample) * 0.02))
+
+    @staticmethod
+    def _bom_encoding(raw: bytes) -> Optional[str]:
+        for bom, enc in (
+            (codecs.BOM_UTF32_LE, "utf-32"),
+            (codecs.BOM_UTF32_BE, "utf-32"),
+            (codecs.BOM_UTF8, "utf-8-sig"),
+            (codecs.BOM_UTF16_LE, "utf-16"),
+            (codecs.BOM_UTF16_BE, "utf-16"),
+        ):
+            if raw.startswith(bom):
+                return enc
+        return None
+
+    # 常用编码前序顺位：按日常使用频率排序，高置信度时直接采用第一个严格解码通过的。
+    # 面板外的编码（cp949/big5/shift-jis 等）不作为自动候选，避免 gb18030 把它们
+    # 「合法解码」成中文乱码；但 LLM 可通过 encoding 参数显式指定（见 _read_lines_with_fallback）。
+    _ENCODING_PANEL = ("utf-8", "utf-8-sig", "gb18030")
+
+    # 同一文件被显式切换编码超过该次数仍读不通，判定为单文件不可解析 → 指导跳过该文件
+    # （由 fileio_instr 返回 unparseable/skip_file 定性提示，不终止整个任务）。
+    ENCODING_SWITCH_LIMIT = 3
+
+    @staticmethod
+    def _normalize_encoding(enc: Optional[str]) -> Optional[str]:
+        """把探测器/声明里的编码名归一到受控面板；不在面板内返回 None（视为无共识）。"""
+        if not enc:
+            return None
+        e = str(enc).strip().lower().replace("_", "-")
+        if e in ("utf-8", "utf8", "cp65001", "u8"):
+            return "utf-8"
+        if e in ("utf-8-sig", "utf8-sig"):
+            return "utf-8"           # BOM 已在确定性阶段单独处理
+        if e == "ascii":
+            return "utf-8"           # ASCII 是 UTF-8 子集，按 utf-8 读一定正确
+        if e in ("gb18030", "gbk", "gb2312", "cp936", "ms936", "gb-18030"):
+            return "gb18030"
+        return None
+
+    @staticmethod
+    def _snap_to_ascii_boundary(raw: bytes, pos: int, window: int) -> int:
+        """把采样起点吸附到最近的 ASCII 字节（< 0x80）。
+
+        所有多字节编码（UTF-8/GB/UTF-16）的续字节都 >= 0x80，因此任何 ASCII 字节
+        都是天然的字符边界，从这里切片不会截断多字节字符。没有换行时（整份文件
+        一行）同样可用空格、标点、字母等 ASCII 字节作为采样锚点。
+        """
+        end = min(len(raw), pos + window)
+        for i in range(max(0, pos), end):
+            if raw[i] < 0x80:
+                return i
+        return max(0, pos)
+
+    @classmethod
+    def _sample_windows(cls, raw: bytes, max_windows: int = 6,
+                        width: int = 512) -> List[bytes]:
+        """在文件多个散落位置取样，用于交叉验证编码判定。
+
+        优先吸附到换行后的 ASCII 边界；**没有换行时**回退到均匀字节偏移，
+        再把每个起点吸附到最近的 ASCII 字节——因此单行文件也能安全采样。
+        若整份文件没有任何 ASCII 字节（极端情况），起点保持字节偏移，
+        此时若恰好截断多字节字符，严格解码会失败 → 该编码候选被否决 → 弃权，
+        不会返回乱码。
+        """
+        if not raw:
+            return []
+        if len(raw) <= width:
+            return [raw]
+
+        # 1) 收集换行后的位置作为优先锚点
+        newline_starts = [
+            i + 1 for i, b in enumerate(raw[:200000])
+            if b == 0x0A and i + 1 < len(raw)
+        ]
+        # 2) 没有换行（或过少）时，补均匀字节偏移，保证单行文件也能多点取样
+        anchors: List[int] = []
+        if len(newline_starts) >= 2:
+            step = max(1, len(newline_starts) // max_windows)
+            anchors = newline_starts[::step][:max_windows]
+        else:
+            step = max(1, len(raw) // max_windows)
+            anchors = list(range(0, len(raw), step))[:max_windows]
+        anchors.append(max(0, len(raw) - width))
+
+        windows: List[bytes] = []
+        seen = set()
+        for pos in anchors:
+            start = cls._snap_to_ascii_boundary(raw, min(pos, max(0, len(raw) - width)), width)
+            if start in seen:
+                continue
+            seen.add(start)
+            # 终点同样吸附到 ASCII 边界：固定宽度窗口若在终点切断 UTF-8/DBCS
+            # 多字节字符，会让该编码在窗口上严格解码失败，造成假弃权。
+            end = min(len(raw), start + width)
+            if end < len(raw):
+                j = end
+                while j < len(raw) and raw[j] >= 0x80:
+                    j += 1
+                end = j + 1 if j < len(raw) else len(raw)
+            chunk = raw[start:end]
+            if chunk:
+                windows.append(chunk)
+        return windows or [raw]
+
+    def _detector_encoding(self, raw: bytes) -> Optional[str]:
+        """独立探测器（charset-normalizer，可选依赖）给出第二意见。
+
+        返回探测器报告的原始编码名（如 utf_8 / gb2312 / cp949 / big5 / cp932），
+        仅做小写与下划线归一化，**不映射进受控面板**——否则面板外编码（cp949/big5）
+        会被归一成 None，与「探测器不可用」混淆，导致唯一候选被直接接受而误判。
+        探测器不可用或判定失败时返回 None。
+        """
+        try:
+            from charset_normalizer import from_bytes
+        except Exception:
+            return None
+        probe = raw
+        if len(raw) > 131072:
+            probe = b"\n".join(self._sample_windows(raw, max_windows=4, width=8192))[:131072]
+        try:
+            best = from_bytes(probe).best()
+        except Exception:
+            return None
+        if not best:
+            return None
+        enc = getattr(best, "encoding", None)
+        return str(enc).strip().lower().replace("_", "-") if enc else None
+
+    @staticmethod
+    def _declared_encoding(raw: bytes) -> Optional[str]:
+        """读取文件内的 encoding=/charset= 声明（确定性证据，仍需共识校验）。"""
+        head = raw[:4096]
+        try:
+            text = head.decode("ascii", errors="ignore")
+        except Exception:
+            return None
+        m = re.search(r'(?:encoding|charset)\s*[=:]\s*["\']?([\w-]+)', text, re.I)
+        return FileIO._normalize_encoding(m.group(1)) if m else None
+
+    @staticmethod
+    def _strict_decodable(raw: bytes, windows: List[bytes], enc: str) -> bool:
+        """全文 + 所有采样窗口都必须严格解码成功，任一失败即否决该候选。"""
+        try:
+            text = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            return False
+        if not FileIO._looks_like_text(text):
+            return False
+        for w in windows:
+            try:
+                wt = w.decode(enc)
+            except (UnicodeDecodeError, LookupError):
+                return False
+            if "\x00" in wt:
+                return False
+        return True
+
+    @staticmethod
+    def _abstain_message(full_path: str, reason: str, detector, declared,
+                         survivors: List[str], window_count: int) -> str:
+        return (
+            f"编码无法确定，已弃权（不猜测、不返回乱码）: {full_path}。"
+            f"[原因] {reason}。"
+            f"[证据] 采样窗口 {window_count} 个；独立探测器={detector or '不可用'}；"
+            f"文件内声明={declared or '无'}；严格解码通过的候选={survivors or '无'}。"
+            f"[必须执行] 立即停止当前任务，向用户询问该文件的真实编码"
+            f"（如 utf-8 / gbk / gb18030），得到明确答复后再继续；"
+            f"不要自行更换编码重试、不要改用其他工具绕过、不要把空结果当文件内容分析。"
+        )
+
+    def _read_lines_with_fallback(self, full_path: str,
+                                  encoding: Optional[str] = None) -> Tuple[List[str], str]:
+        """自动识别编码并读取文本行；调用方无需指定 encoding。
+
+        判决顺序（保守，冲突即弃权）：
+          1. BOM 是确定性证据，但正文必须严格解码通过，否则弃权；
+          2. 纯 ASCII 直接按 utf-8 读（子集，确定正确）；
+          3. 文件内 encoding/charset 声明 + 独立探测器共识 + 严格解码；
+          4. 受控面板 utf-8 / gb18030 全文+多点采样严格解码，且探测器指向一致；
+          5. 以上冲突或都不成立 → 抛 EncodingAbstainError(-9)，请求用户确认。
+        识别结果按文件签名缓存，写回沿用同一编码，不新增对外接口。
+        """
+        default_encoding = encoding or self.encoding
+        # 调用方显式指定 encoding（且非默认占位）时视为「切换编码重试」，强制按它解码，
+        # 这是交给 LLM 的存疑自救接口：默认不传，读到乱码才按需指定。
+        forced = encoding if encoding and encoding.lower() not in ("auto", "detect") else None
+        try:
+            stat = os.stat(full_path)
+            signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        except OSError:
+            signature = None
+
+        cached = self._detected_encodings.get(full_path)
+        if cached is not None and cached.get("signature") == signature:
+            return cached["lines"], cached["encoding"]
+
+        with open(full_path, "rb") as f:
+            raw = f.read()
+
+        # 显式指定编码：强制按该编码严格解码，不做自动判定。
+        # 解码失败返回普通 -2（由上层转成可读错误），让 LLM 知道这次切换无效，可再换或停。
+        if forced:
+            try:
+                forced_enc = codecs.lookup(forced).name
+                text = raw.decode(forced_enc)
+            except (LookupError, UnicodeDecodeError) as e:
+                raise UnicodeDecodeError(
+                    "utf-8", raw, 0, min(16, len(raw)),
+                    f"按指定编码 {forced} 解码失败: {e}",
+                )
+            lines = io.StringIO(text.replace("\r\n", "\n").replace("\r", "\n")).readlines()
+            self._detected_encodings[full_path] = {
+                "signature": signature, "lines": lines, "encoding": forced_enc,
+                "fallback_from": None, "forced": True,
+            }
+            return lines, forced_enc
+
+        windows = self._sample_windows(raw)
+        detector = self._detector_encoding(raw)          # 探测器原始编码名（可能面板外）
+        detector_norm = self._normalize_encoding(detector)  # 映射进受控面板；面板外为 None
+        declared = self._declared_encoding(raw)
+        bom_enc = self._bom_encoding(raw)
+
+        accepted: Optional[str] = None
+        ambiguous = False
+        candidates: List[str] = []
+        reason: Optional[str] = None
+        if bom_enc:
+            # BOM 是确定性线索，但正文解码失败说明声明与内容矛盾，必须弃权
+            if self._strict_decodable(raw, windows, bom_enc):
+                accepted = bom_enc
+            else:
+                raise EncodingAbstainError(self._abstain_message(
+                    full_path, f"BOM 声明 {bom_enc} 但正文无法严格解码",
+                    detector, declared, [], len(windows)), raw[:16])
+        elif not any(b >= 0x80 for b in raw):
+            accepted = "utf-8"  # 纯 ASCII，UTF-8 子集，确定正确
+        elif declared and detector_norm and declared != detector_norm:
+            raise EncodingAbstainError(self._abstain_message(
+                full_path, f"文件声明编码 {declared} 与探测器判定 {detector}({detector_norm}) 冲突",
+                detector, declared, [], len(windows)), raw[:16])
+        elif declared and detector_norm and declared == detector_norm and \
+                self._strict_decodable(raw, windows, declared):
+            accepted = declared
+        else:
+            # 前序顺位：utf-8 → utf-8-sig → gb18030。survivors 保持面板顺序，
+            # 存疑时取第一个能严格解码的作为初判，而不是直接弃权。
+            survivors = [e for e in self._ENCODING_PANEL
+                         if self._strict_decodable(raw, windows, e)]
+            if not survivors:
+                # 全部候选严格解码失败：可能是二进制/未知编码，无任何可读文本 → 真正的弃权。
+                raise EncodingAbstainError(self._abstain_message(
+                    full_path, "所有受控候选编码均严格解码失败（可能是二进制文件）",
+                    detector, declared, survivors, len(windows)), raw[:16])
+
+            candidates = list(survivors)
+            if detector_norm in self._ENCODING_PANEL:
+                if detector_norm in survivors:
+                    accepted = detector_norm  # 探测器与严格解码共识，高置信度
+                else:
+                    accepted = survivors[0]
+                    ambiguous = True
+                    reason = f"探测器判定 {detector}({detector_norm}) 与前序候选中可解码编码不一致"
+            elif detector is not None:
+                # 探测器报面板外编码（cp949/big5/shift-jis 等）。GBK 与这些编码双字节区
+                # 高度重叠，字符分布无法可靠区分，故不硬判；按前序顺位取初判并标 ambiguous，
+                # 由 LLM 读正文语义自行决定是否用 encoding 参数切换重试。
+                accepted = survivors[0]
+                ambiguous = True
+                reason = f"探测器判定编码不在受控面板内（{detector}），已按前序顺位给出初判"
+            elif len(survivors) == 1:
+                accepted = survivors[0]  # 唯一候选且无冲突证据，采用
+            else:
+                # 多个候选均可解码、无独立证据区分 → 按前序顺位取第一个作初判并标记。
+                accepted = survivors[0]
+                ambiguous = True
+                reason = "多个候选编码均可解码且缺少独立证据区分，已按前序顺位给出初判"
+
+        # 模拟文本模式的 universal newline，保证后续按行处理行为不变
+        text = raw.decode(accepted).replace("\r\n", "\n").replace("\r", "\n")
+        lines = io.StringIO(text).readlines()
+        # "auto" 是工具层哨兵（表示自动识别），该路径没有「从某默认编码回退」的概念，
+        # 不写 fallback_from，避免生成「默认 auto/utf-8 解码失败」这类误导提示。
+        is_auto = default_encoding.lower() in ("auto", "detect")
+        fb = None if is_auto else (
+            default_encoding if accepted.lower() != default_encoding.lower() else None
+        )
+        self._detected_encodings[full_path] = {
+            "signature": signature,
+            "lines": lines,
+            "encoding": accepted,
+            "fallback_from": fb,
+            "ambiguous": ambiguous,
+            "candidates": candidates,
+            "reason": reason,
+        }
+        return lines, accepted
+
     # ==================== 核心读写 ====================
 
     @timeout_decorator(60, "read_file")
@@ -207,9 +538,7 @@ class FileIO:
             if not os.path.isfile(full_path):
                 return None, -1, f"不是文件: {full_path}"
 
-            encoding = encoding or self.encoding
-            with open(full_path, "r", encoding=encoding) as f:
-                lines = f.readlines()
+            lines, used_encoding = self._read_lines_with_fallback(full_path, encoding)
 
             if with_line_numbers:
                 return {
@@ -217,14 +546,17 @@ class FileIO:
                     "lines": [
                         {"line_number": start_line + i, "content": line.rstrip('\n')}
                         for i, line in enumerate(lines)
-                    ]
+                    ],
+                    "encoding": used_encoding,
                 }, 0, ""
             return "".join(lines), 0, ""
 
-        except ValueError as e:
-            return None, -3, str(e)
+        except EncodingAbstainError as e:
+            return None, ENCODING_ABSTAIN_CODE, str(e)
         except UnicodeDecodeError as e:
             return None, -2, f"编码错误: {str(e)}"
+        except ValueError as e:
+            return None, -3, str(e)
         except PermissionError as e:
             return None, -2, f"权限不足: {str(e)}"
         except Exception as e:
@@ -400,9 +732,7 @@ class FileIO:
             if not os.path.isfile(full_path):
                 return None, -1, f"不是文件: {full_path}"
 
-            encoding = encoding or self.encoding
-            with open(full_path, "r", encoding=encoding) as f:
-                all_lines = f.readlines()
+            all_lines, used_encoding = self._read_lines_with_fallback(full_path, encoding)
 
             total = len(all_lines)
 
@@ -417,7 +747,8 @@ class FileIO:
                     "start": start_line,
                     "end": end_line,
                     "line_count": 0,
-                    "lines": []
+                    "lines": [],
+                    "encoding": used_encoding,
                 }, 0, ""
 
             selected = all_lines[start_line - 1:end_line]
@@ -429,13 +760,16 @@ class FileIO:
                 "end": end_line,
                 "line_count": len(selected),
                 "lines": [{"line_number": start_line + i, "content": line.rstrip('\n')}
-                          for i, line in enumerate(selected)]
+                          for i, line in enumerate(selected)],
+                "encoding": used_encoding,
             }, 0, ""
 
-        except ValueError as e:
-            return None, -3, str(e)
+        except EncodingAbstainError as e:
+            return None, ENCODING_ABSTAIN_CODE, str(e)
         except UnicodeDecodeError as e:
             return None, -2, f"编码错误: {str(e)}"
+        except ValueError as e:
+            return None, -3, str(e)
         except PermissionError as e:
             return None, -2, f"权限不足: {str(e)}"
         except Exception as e:
@@ -467,9 +801,12 @@ class FileIO:
             if not os.path.exists(full_path):
                 return f"文件不存在: {full_path}", -1, f"文件不存在: {full_path}"
 
-            encoding = encoding or self.encoding
-            with open(full_path, "r", encoding=encoding) as f:
-                lines = f.readlines()
+            try:
+                lines, read_encoding = self._read_lines_with_fallback(full_path, encoding)
+            except EncodingAbstainError as e:
+                return "", ENCODING_ABSTAIN_CODE, str(e)
+            # 写回必须使用读取时实际成功的编码，否则会把 GBK 文件悄悄改成另一种编码
+            encoding = read_encoding
 
             total = len(lines)
 
@@ -536,9 +873,13 @@ class FileIO:
             if not os.path.exists(full_path):
                 return self.write(file_path, content, encoding)
 
-            encoding = encoding or self.encoding
-            with open(full_path, "r", encoding=encoding) as f:
-                current_content = f.read()
+            try:
+                lines, read_encoding = self._read_lines_with_fallback(full_path, encoding)
+            except EncodingAbstainError as e:
+                return "", ENCODING_ABSTAIN_CODE, str(e)
+            current_content = "".join(lines)
+            # 追加也沿用读取成功的编码，避免改变文件原有编码
+            encoding = read_encoding
 
             final_content = content
             if current_content and not current_content.endswith('\n'):
@@ -580,9 +921,10 @@ class FileIO:
                 return None, -1, f"不是文件: {full_path}"
 
             try:
-                encoding = encoding or self.encoding
-                with open(full_path, "r", encoding=encoding) as f:
-                    content = f.read()
+                lines, _ = self._read_lines_with_fallback(full_path, encoding)
+                content = "".join(lines)
+            except EncodingAbstainError as e:
+                return None, ENCODING_ABSTAIN_CODE, str(e)
             except UnicodeDecodeError as e:
                 return None, -2, f"编码错误: {str(e)}"
             except PermissionError as e:
@@ -743,9 +1085,13 @@ class FileIO:
 
             if info["is_file"]:
                 try:
-                    with open(full_path, "r", encoding=self.encoding) as f:
-                        info["line_count"] = sum(1 for _ in f)
-                except:
+                    lines, _ = self._read_lines_with_fallback(full_path)
+                    info["line_count"] = len(lines)
+                except EncodingAbstainError as e:
+                    info["line_count"] = -1
+                    # 软信号：元信息本身可用，但正文编码无法确定，提示停止并询问用户
+                    info["__encoding_abstain__"] = str(e)
+                except Exception:
                     info["line_count"] = -1
 
             return info, 0, ""
@@ -825,9 +1171,67 @@ class FileIO:
 
     # ==================== 目录操作 ====================
 
+    # 单次 list 返回的字符预算：服务端据此自适应决定展开几层，调用方无需传 depth。
+    TREE_CHAR_BUDGET = 4000
+
+    def _tree_pattern_match(self, name: str, pattern: str) -> bool:
+        """文件匹配：支持逗号分隔的多个 glob（如 '*.c,*.h'）。"""
+        if not pattern or pattern == "*":
+            return True
+        return any(fnmatch.fnmatch(name, p.strip()) for p in pattern.split(",") if p.strip())
+
+    def _estimate_subtree(self, path: str, cap: int = 800) -> Tuple[int, int, int, bool]:
+        """估算目录完整子树的 (字符数, 文件数, 目录数, 是否触顶截断)。
+
+        仅 scandir 逐层计数，不建树、不缓存；节点数达 cap 即提前返回，
+        保证大目录上的估算开销有上界。隐藏项也计入（客观规模信息）。
+        """
+        chars = files = dirs = visited = 0
+
+        def walk(cur: str, depth: int) -> bool:
+            nonlocal chars, files, dirs, visited
+            try:
+                with os.scandir(cur) as it:
+                    items = list(it)
+            except OSError:
+                return True
+            for e in items:
+                if visited >= cap:
+                    return False
+                visited += 1
+                try:
+                    is_dir = e.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir:
+                    dirs += 1
+                    chars += depth * 2 + len(e.name) + 46
+                    if not walk(e.path, depth + 1):
+                        return False
+                else:
+                    try:
+                        size = e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        size = 0
+                    files += 1
+                    chars += depth * 2 + len(e.name) + len(str(size)) + 12
+            return True
+
+        complete = walk(path, 1)
+        return chars, files, dirs, not complete
+
     @timeout_decorator(120, "list_dir")
     def list_dir(self, directory: str, recursive: bool = False,
                  pattern: str = "*", include_hidden: bool = False) -> Tuple[Optional[dict], int, str]:
+        """自适应树形目录摘要。
+
+        调用方只给路径（普通 ls 接口），服务端按 TREE_CHAR_BUDGET 自适应决定展开层数：
+        预算内尽量展开，超出即停并在 hint 中提示指定 path 下钻。
+        每行以相对根目录的完整路径标识（缩进仅作树形视觉辅助，深层同名项仍可区分，
+        可直接作为 file_path 下钻），含文件大小 / 目录直接子项数与子树字符估算；
+        隐藏项始终可见（标记 [hidden]），但默认不深入隐藏目录内部（传 include_hidden=true 可深入）。
+        recursive 参数为旧接口兼容项，展开深度完全由服务端决定。
+        """
         try:
             if not directory:
                 return None, -3, "目录路径不能为空"
@@ -835,32 +1239,120 @@ class FileIO:
             full_path = self._resolve_path(directory)
             if not os.path.exists(full_path):
                 return None, -1, f"目录不存在: {full_path}"
-
             if not os.path.isdir(full_path):
                 return None, -1, f"不是目录: {full_path}"
 
-            path_obj = Path(full_path)
+            budget = self.TREE_CHAR_BUDGET
+            entries: List[str] = []
+            used = 0
+            max_depth = 0
+            truncated = False
+            hidden_dirs_skipped = False
+            unreadable = 0
+            frontier: List[Tuple[str, int]] = [(full_path, 1)]
 
-            if recursive:
-                items = []
-                for p in path_obj.rglob(pattern):
-                    rel_path = p.relative_to(path_obj)
-                    if not include_hidden and any(part.startswith('.') for part in rel_path.parts):
+            # 根目录整体规模（供 hint 判断"全量是否过大"），带 cap 有上界
+            est_chars, est_files, est_dirs, est_capped = self._estimate_subtree(full_path)
+
+            def rel_display(p: str) -> str:
+                # 相对根目录的完整路径：缩进只是视觉辅助，同名项靠路径区分，
+                # 且输出可直接当作 file_path 继续下钻。
+                return os.path.relpath(p, full_path).replace("\\", "/")
+
+            while frontier and not truncated:
+                cur_path, depth = frontier.pop(0)
+                try:
+                    with os.scandir(cur_path) as it:
+                        items = list(it)
+                except OSError as ex:
+                    unreadable += 1
+                    entries.append("  " * (depth - 1) + f"[{rel_display(cur_path)} 无法读取: {ex}]")
+                    continue
+
+                dirs, files = [], []
+                for e in items:
+                    hidden = e.name.startswith(".") or self._is_hidden_file(e.path)
+                    try:
+                        is_dir = e.is_dir(follow_symlinks=False)
+                    except OSError:
                         continue
-                    name = str(rel_path).replace('\\', '/')
-                    if p.is_dir():
-                        name += '/'
-                    items.append(name)
-            else:
-                items = list(path_obj.glob(pattern))
-                if not include_hidden:
-                    items = [p for p in items if not self._is_hidden_file(str(p))]
-                items = [p.name + '/' if p.is_dir() else p.name for p in items]
+                    if is_dir:
+                        dirs.append((e, hidden))
+                    elif self._tree_pattern_match(e.name, pattern):
+                        files.append((e, hidden))
+                dirs.sort(key=lambda t: t[0].name)
+                files.sort(key=lambda t: t[0].name)
+
+                blocks: List[Tuple[str, Optional[str], bool]] = []
+                for e, hidden in dirs:
+                    sc, sf, sd, capped = self._estimate_subtree(e.path)
+                    mark = " [hidden]" if hidden else ""
+                    approx = f"≥{sc}" if capped else f"~{sc}"
+                    cnt = "≥" if capped else ""
+                    line = ("  " * (depth - 1) +
+                            f"{rel_display(e.path)}/  [{cnt}{sf}文件 {cnt}{sd}子目录 | 子树{approx}字符]" + mark)
+                    blocks.append((line, e.path, hidden))
+                for e, hidden in files:
+                    try:
+                        size = e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        size = 0
+                    mark = " [hidden]" if hidden else ""
+                    line = "  " * (depth - 1) + f"{rel_display(e.path)}  {size}B" + mark
+                    blocks.append((line, None, hidden))
+
+                for line, child_path, hidden in blocks:
+                    cost = len(line) + 1
+                    if used + cost > budget:
+                        truncated = True
+                        break
+                    entries.append(line)
+                    used += cost
+                    max_depth = max(max_depth, depth)
+                    if child_path and (include_hidden or not hidden):
+                        frontier.append((child_path, depth + 1))
+                    elif child_path and hidden:
+                        hidden_dirs_skipped = True
+
+            # 只要结果不是目录全量，就必须在返回内容里显式声明，避免调用方误当完整清单
+            reasons: List[str] = []
+            if truncated:
+                approx = f"≥{est_chars}" if est_capped else f"~{est_chars}"
+                cnt = "≥" if est_capped else ""
+                reasons.append(
+                    f"受单次字符预算 {budget} 限制已截断（全量约{approx}字符，"
+                    f"{cnt}{est_files}文件/{cnt}{est_dirs}目录，本次只展开到第 {max_depth} 层）"
+                )
+            if pattern and pattern != "*":
+                reasons.append(f"按 pattern={pattern!r} 过滤，未匹配的文件未列出")
+            if hidden_dirs_skipped:
+                reasons.append("隐藏目录仅列出条目、未展开内部（传 include_hidden=true 可展开）")
+            if unreadable:
+                reasons.append(f"{unreadable} 处目录无法读取")
+
+            full = not reasons
+            notice = None
+            hint = None
+            if reasons:
+                notice = "【非全量结果】" + "；".join(reasons) + "。"
+                # 首行声明，随树内容一起被看到，而不是只藏在结构化字段里
+                entries.insert(0, notice)
+                used += len(notice) + 1
+                hint = ("这是目录的非全量摘要，不可当作完整清单。请用 file_path 指定子目录继续下钻，"
+                        "或用 pattern 缩小文件范围（如 '*.c,*.h'）；"
+                        "隐藏项标记 [hidden]，需深入隐藏目录请传 include_hidden=true。")
 
             return {
-                "path": str(full_path),
-                "items": items,
-                "count": len(items)
+                "path": str(full_path).replace("\\", "/"),
+                "format": "adaptive_tree",
+                "budget": budget,
+                "used_chars": used,
+                "max_depth": max_depth,
+                "full": full,
+                "truncated": truncated,
+                "entries": entries,
+                "notice": notice,
+                "hint": hint,
             }, 0, ""
 
         except ValueError as e:
@@ -1124,14 +1616,18 @@ class FileIO:
                 return None, -1, f"不是文件: {path2}"
 
             try:
-                with open(path1, "r", encoding=self.encoding) as f:
-                    content1 = f.read()
+                lines1, _ = self._read_lines_with_fallback(path1)
+                content1 = "".join(lines1)
+            except EncodingAbstainError as e:
+                return None, ENCODING_ABSTAIN_CODE, str(e)
             except Exception as e:
                 return None, -2, f"读取文件1失败: {str(e)}"
 
             try:
-                with open(path2, "r", encoding=self.encoding) as f:
-                    content2 = f.read()
+                lines2, _ = self._read_lines_with_fallback(path2)
+                content2 = "".join(lines2)
+            except EncodingAbstainError as e:
+                return None, ENCODING_ABSTAIN_CODE, str(e)
             except Exception as e:
                 return None, -2, f"读取文件2失败: {str(e)}"
 
@@ -1552,6 +2048,7 @@ class FileIO:
                     errors.append(f"{file_path}: 缺少 end")
                     continue
 
+                # 编码由底层自动识别，不依赖调用方逐项指定
                 data, err_code, err_msg = self.read_lines(file_path, start_line, end_line)
                 if err_code == 0:
                     if file_path not in results:

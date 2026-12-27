@@ -15,76 +15,33 @@ _LINE_PREFIX_RE = re.compile(r"^\d+\|", re.MULTILINE)
 class FileIOSkill(BaseSkill):
     name = "fileio"
     operations_desc = """
-    【读取返回格式 —— 极重要】
-    所有读取操作（batch_read / batch_read_lines）返回的每一行都以 "行号|内容" 的形式给出，
-    行号从 1 开始，且是文件中的真实行号。示例：
-        47|<el-form-item label="最大 Token">
-        48|  <el-input-number v-model="configData.agent.defaults.max_tokens" :min="1" :step="100" />
-        49|</el-form-item>
-    即：读取结果里，每一行文本的开头都有一段 "数字+竖线" 前缀，那就是该行在文件中的真实行号。
-
-    【写回时的注意事项 —— 极重要】
-    - batch_replace_lines / batch_insert_lines 的 new_content / content 参数中，
-      **不要**把 "行号|" 前缀也写进去，只写真正的代码内容。
-    - batch_delete_lines 只需给 start/end 行号，无需任何内容。
-    - 工具侧会自动剥离误带的行号前缀，但仍请保持内容干净，避免误伤代码里本就存在的 "数字|" 结构。
-
-    文件相关操作请优先选用。
-    支持的操作：
-
-    【批量读取】
-    - batch_read: file_paths (数组) → ["path1", "path2"]
-      读取每个文件的完整内容，返回 {path: "1|...\n2|...\n..."} 映射。
-      注意：参数过长时可能触发解析错误，建议配合 batch_read_lines 使用行范围读取。
-    - batch_read_lines: read_lines_files (数组) → [{"file_path": 路径, "start": 行号, "end": 行号}]
-      推荐使用：参数更扁平，支持精确行范围，不易触发 JSON 截断。
-      返回 {path: "47|...\n48|...\n49|..."}，行号即文件真实行号。
-
-    【批量写入】
-    - batch_write: files (对象) → {"path": "内容"}
-    - batch_append: append_files (对象) → {"path": "追加内容"}
-
-    【批量行操作】
-    - batch_replace_lines: replace_lines_files (数组) →
-      [{"file_path": 路径, "start": 行号, "end": 行号, "new_content": 新内容}]
-      new_content 不要带 "行号|" 前缀。
-    - batch_delete_lines: delete_lines_files (数组) →
-      [{"file_path": 路径, "start": 行号, "end": 行号}]
-    - batch_insert_lines: insert_lines_files (数组) →
-      [{"file_path": 路径, "before_line": 行号, "content": 内容}]
-      示例: [{"file_path": "C:/a.py", "before_line": 10, "content": "new line\\n"}]
-      多位置: [{"file_path": "C:/a.py", "before_line": 10, "content": "A\\n"}, {"file_path": "C:/a.py", "before_line": 20, "content": "B\\n"}]
-      content 不要带 "行号|" 前缀。
-
-    【文件信息】
-    - batch_get_file_info: file_paths (数组)
-    - batch_exists: file_paths (数组)
-    - batch_get_file_hash: hash_files (对象) → {"path": "md5"}
-
-    【快照】
-    - batch_create_snapshot: file_paths (数组)
-
-    【目录操作】
-    - list: file_path (字符串), recursive (布尔), pattern (字符串)
-    - exists: file_path (字符串)
-    - mkdir: file_path (字符串)
-
-    【重要】所有 *_files 参数都是数组，即使只有 1 项也要用 [] 包裹！
-    错误: {"insert_lines_files": {"before_line": 39, "content": "..."}}
-    正确: {"insert_lines_files": [{"before_line": 39, "content": "..."}]}
-    所有路径必须用绝对路径，行号从 1 开始。
-
-    【超时处理】每个操作都有超时保护（30-300秒不等）。如果操作超时，会返回错误码 -4，
-    并附带针对性的操作建议。建议：
-    - 大文件操作：使用分段读取或分批处理
-    - 批量操作：减少单次数量，分批执行
-    - 搜索操作：缩小搜索范围，优化搜索模式
-    """
+文件IO工具（优先用于文件读写/行编辑/列目录）。所有路径用绝对路径，行号从 1 开始。
+【返回格式】读取类（batch_read / batch_read_lines）每行返回 "行号|内容"（如 47|code），行号为真实行号。写回参数（new_content/content/files 的值）不要带 "行号|" 前缀（工具也会自动剥离）。
+【编码规则】默认不传 encoding，工具按 UTF-8→UTF-8 BOM→GB18030 自动识别并沿用写回；仅当正文明显乱码时才传 encoding（如 gbk/gb18030/utf-8）重读。__encoding_notice__ 只是初判提示，正文可读就直接用，勿换编码。
+- 返回 unparseable=true / skip_file=true：该单文件不可解析，跳过它继续其余任务（不换编码重试、不绕过、不停下问用户）；仅当它无法绕开时在最终答复说明。
+- 错误码 -9（编码无法确定/needs_user_input=true）：所有候选编码均无法解码，立即停止当前任务、不换编码重试或绕过，直接向用户询问真实编码。
+- 批量读取部分失败见 __read_errors__；全部失败判失败，不要把空结果当文件内容分析。
+【支持操作与参数形状】
+- batch_read: file_paths=["path1",...] 读全文（大文件/长参数易截断，优先用 batch_read_lines）
+- batch_read_lines: read_lines_files=[{"file_path":路径,"start":行号,"end":行号}] 推荐用于指定行范围
+- batch_write: files={"路径":"内容"}；batch_append: append_files={"路径":"追加内容"}
+- batch_replace_lines: replace_lines_files=[{"file_path":路径,"start":起行,"end":止行,"new_content":新内容}]（同一文件可出现多次）
+- batch_delete_lines: delete_lines_files=[{"file_path":路径,"start":起行,"end":止行}]
+- batch_insert_lines: insert_lines_files=[{"file_path":路径,"before_line":行号,"content":内容}]（插到该行之前，同文件可多位置）
+- batch_get_file_info / batch_exists / batch_create_snapshot: file_paths=[...]
+- batch_get_file_hash: hash_files={"路径":"md5"}
+- list: file_path, pattern(默认"*",支持逗号分隔如"*.c,*.h"), include_hidden：自适应字符预算树形摘要（每行相对完整路径可直接下钻，含大小/子项数；隐藏项标 [hidden]）。full=true 才是全量；full=false 或带"【非全量结果】"/notice 表示未列全，不可断言文件不存在，请按 hint 下钻更具体的 file_path 或缩小 pattern，禁止用 shell 递归列目录。旧参数 recursive 不控制深度。
+- exists / mkdir: file_path
+【硬规则】所有 *_files 参数都是数组，1 项也必须写成 [{"before_line":39,"content":"..."}] 形式；超时返回 -4（附建议），按建议缩小范围/分批处理，勿原样重试。
+"""
 
     def __init__(self):
         self.fileio = None
         self.base_dir = None
         self.encoding = "utf-8"
+        # 编码切换计数：记录每个文件被显式指定编码的历史（会话内累计）。
+        # 同一文件切换编码超过阈值仍读不通 → 返回单文件不可解析定性提示，指导跳过该文件继续任务。
+        self._encoding_switch_history: Dict[str, List[str]] = {}
 
     def init(self, **kwargs) -> None:
         """初始化文件IO Skill"""
@@ -130,16 +87,79 @@ class FileIOSkill(BaseSkill):
         lines = text.split("\n")
         return "\n".join(f"{start_line + i}{LINE_NUM_SEP}{line}" for i, line in enumerate(lines))
 
+    def _encoding_notice(self, paths) -> Optional[str]:
+        """从底层识别缓存生成「编码自动识别」提示；调用方无需传 encoding。"""
+        if not self.fileio or not hasattr(self.fileio, "_detected_encodings"):
+            return None
+        cache = self.fileio._detected_encodings
+        notes = []
+        for path in paths:
+            entry = cache.get(path)
+            if entry is None:
+                try:
+                    entry = cache.get(self.fileio._resolve_path(path))
+                except Exception:
+                    entry = None
+            if not entry:
+                continue
+            if entry.get("ambiguous"):
+                cands = "/".join(entry.get("candidates") or [entry["encoding"]])
+                reason = entry.get("reason") or "编码存疑"
+                notes.append(
+                    f"{path}: 编码存疑，已按常用顺序初判为 {entry['encoding']}"
+                    f"（候选 {cands}；{reason}）。"
+                    f"若正文可读（非乱码）请直接使用，无需任何操作；"
+                    f"若显示为乱码，可传 encoding 参数指定其他编码重试。"
+                )
+            elif entry.get("fallback_from"):
+                notes.append(
+                    f"{path}: 自动识别为 {entry['encoding']}"
+                    f"（默认 {entry['fallback_from']} 解码失败）"
+                )
+        if not notes:
+            return None
+        return "编码自动识别提示:\n" + "\n".join(notes)
+
+    def _format_read_errors(self, failed, errors) -> str:
+        """把批量读取的 failed/errors 拼成可直接反馈给模型的诊断文本。"""
+        details = []
+        for idx, err in enumerate(errors or []):
+            path = failed[idx] if idx < len(failed) else "未知文件"
+            details.append(f"{path}: {err}")
+        if not details:
+            details = [str(p) for p in (failed or [])]
+        return "读取失败（请勿把空结果当作文件内容继续分析）:\n" + "\n".join(details)
+
+    @staticmethod
+    def _abstain_from_batch(data) -> Optional[str]:
+        """从批量读取结果中识别编码弃权软信号，返回可直接反馈模型的文本。
+
+        底层 batch_read_lines/batch_read_files 会把单文件的 -9 错误原文写入
+        errors 列表；此处把它提升为整体停止信号，避免只当作普通读取失败。
+        """
+        if not isinstance(data, dict):
+            return None
+        errors = data.get("errors") or []
+        if not isinstance(errors, list):
+            return None
+        for err in errors:
+            text = str(err)
+            if "编码无法确定" in text and "已弃权" in text:
+                return text
+        return None
+
     def _flatten_read_lines(self, data) -> dict:
         """
         把 batch_read_lines 的返回结构压成 {path: "行号|内容\\n行号|内容"}。
         兼容两种可能的底层结构：
           {path: {"lines": [{"line_number": n, "content": c}, ...]}}
-          {"results": {path: {...}}}
+          {"results": {path: {...}}, "failed": [...], "errors": [...]}
+
+        底层 failed/errors 必须原样透出，不能只取 results 后静默变成 {}。
         """
         if not isinstance(data, dict):
             return data
-        results = data.get("results", data)
+        results = data.get("results", data) if isinstance(data.get("results"), dict) else data
         if not isinstance(results, dict):
             return data
 
@@ -154,7 +174,36 @@ class FileIOSkill(BaseSkill):
                 out[path] = item
             else:
                 out[path] = item
+
+        failed = data.get("failed") or []
+        errors = data.get("errors") or []
+        if failed or errors:
+            out["__read_errors__"] = self._format_read_errors(failed, errors)
+        notice = self._encoding_notice(results.keys())
+        if notice:
+            out["__encoding_notice__"] = notice
         return out
+
+    def _unwrap_batch_read(self, data):
+        """
+        解开 batch_read_files 的包装结构 {results, success, failed, errors, total}，
+        返回 ({path: "行号|内容"}, 是否全部失败)。
+        """
+        if not isinstance(data, dict):
+            return data, False
+        results = data.get("results")
+        if not isinstance(results, dict):
+            results = data
+        out = {p: self._add_line_numbers(c, 1) if isinstance(c, str) else c
+               for p, c in results.items()}
+        failed = data.get("failed") or []
+        errors = data.get("errors") or []
+        if failed or errors:
+            out["__read_errors__"] = self._format_read_errors(failed, errors)
+        notice = self._encoding_notice(results.keys())
+        if notice:
+            out["__encoding_notice__"] = notice
+        return out, bool(failed or errors) and not bool(results)
 
     def _strip_line_prefix(self, text: str) -> str:
         """剥离行首 '数字|' 前缀（防止 LLM 把读取时的行号前缀写回文件）"""
@@ -327,8 +376,64 @@ class FileIOSkill(BaseSkill):
             return parts[1] if len(parts) > 1 else ""
         return ""
 
+    def _track_encoding_switch(self, file_path: str, encoding: Optional[str]) -> Optional[str]:
+        """记录显式编码切换，超过阈值返回单文件不可解析的定性提示，否则 None。
+
+        只在调用方显式指定了编码（且非工具默认值）时计数；这是 LLM 看到乱码后
+        主动切换编码的行为。同一文件累计尝试不同编码超过 ENCODING_SWITCH_LIMIT
+        次仍无果，说明该文件无法靠换编码读出：给出单文件不可解析的定性结论，
+        指导 LLM 跳过该文件继续任务（不是终止整个任务的停止信号）。
+        """
+        if not file_path or not encoding:
+            return None
+        enc = str(encoding).strip().lower()
+        if enc in ("auto", "detect", "", self.encoding.lower()):
+            return None
+        hist = self._encoding_switch_history.setdefault(file_path, [])
+        if enc not in hist:
+            hist.append(enc)
+        if len(hist) > FileIO.ENCODING_SWITCH_LIMIT:
+            tried = "/".join(hist)
+            return (
+                f"单文件不可解析（定性结论）: {file_path}。"
+                f"已尝试编码 {tried}（{len(hist)} 种），仍无法获得可读文本。"
+                f"请跳过该文件，不要继续换编码重试；继续处理其他文件与任务，"
+                f"不要因此终止整个任务或中途询问用户。"
+                f"只有当该文件是任务必需项、无法绕开时，才在最终答复中说明它不可解析"
+                f"并请用户确认其真实编码。"
+            )
+        return None
+
+    def _unparseable_file_result(self, file_path: str, verdict: str, operation: str) -> SkillResult:
+        """单文件不可解析：返回定性结论并指导跳过，不触发任务级停止。"""
+        return {
+            "success": False,
+            "error_message": verdict,
+            "data": self._serialize_data({
+                "unparseable": True,
+                "skip_file": True,
+                "file_path": file_path,
+                "operation": operation,
+                "message": verdict,
+            })
+        }
+
     def _handle_error(self, err_code: int, err_msg: str, operation: str) -> SkillResult:
-        """统一处理错误，特别处理超时"""
+        """统一处理错误，特别处理超时与编码弃权"""
+        # 编码弃权 -9：软信号，要求模型停止并向用户确认编码
+        if err_code == -9:
+            return {
+                "success": False,
+                "error_message": err_msg,
+                "data": self._serialize_data({
+                    "error_code": -9,
+                    "needs_user_input": True,
+                    "stop_and_ask_user": True,
+                    "operation": operation,
+                    "message": err_msg,
+                })
+            }
+
         # 超时错误码 -4
         if err_code == -4:
             suggestion = self._extract_suggestion(err_msg)
@@ -378,7 +483,11 @@ class FileIOSkill(BaseSkill):
             file_path = kwargs.get("file_path")
             content = kwargs.get("content")
             dest_path = kwargs.get("dest_path")
+            # 写回类操作沿用工具默认编码落盘；读取类操作用下面的 read_encoding。
             encoding = kwargs.get("encoding", self.encoding)
+            # 读取专用：未显式指定时用 "auto" 哨兵，底层据此走自动识别（前序顺位）；
+            # 只有 LLM 在读不懂时显式传入的编码才会触发强制解码。
+            read_encoding = kwargs.get("encoding") or "auto"
             create_parents = kwargs.get("create_parents", True)
 
             # ==================== 核心读写 ====================
@@ -389,9 +498,14 @@ class FileIOSkill(BaseSkill):
                 with_line_numbers = kwargs.get("with_line_numbers", True)
                 start_line = kwargs.get("start_line", 1)
 
+                # 显式切编码超限：单文件不可解析定性结论，指导跳过而非终止任务
+                brake = self._track_encoding_switch(file_path, read_encoding)
+                if brake:
+                    return self._unparseable_file_result(file_path, brake, "read")
+
                 data, err_code, err_msg = self.fileio.read(
                     file_path,
-                    encoding=encoding,
+                    encoding=read_encoding,
                     with_line_numbers=with_line_numbers,
                     start_line=start_line
                 )
@@ -400,6 +514,11 @@ class FileIOSkill(BaseSkill):
                 # 若底层未加行号，则在上层补齐
                 if isinstance(data, str):
                     data = self._add_line_numbers(data, start_line)
+                notice = self._encoding_notice([file_path])
+                if notice:
+                    data = {"content": data, "__encoding_notice__": notice} if isinstance(data, str) else data
+                    if isinstance(data, dict):
+                        data["__encoding_notice__"] = notice
                 return self._success(data)
 
             elif operation == "write":
@@ -438,11 +557,15 @@ class FileIOSkill(BaseSkill):
                 start_line = kwargs.get("start_line", 1)
                 end_line = kwargs.get("end_line")
 
+                brake = self._track_encoding_switch(file_path, read_encoding)
+                if brake:
+                    return self._unparseable_file_result(file_path, brake, "read_lines")
+
                 data, err_code, err_msg = self.fileio.read_lines(
                     file_path,
                     start_line=start_line,
                     end_line=end_line,
-                    encoding=encoding
+                    encoding=read_encoding
                 )
                 if err_code < 0:
                     return self._handle_error(err_code, err_msg, "read_lines")
@@ -451,6 +574,9 @@ class FileIOSkill(BaseSkill):
                     data = self._add_line_numbers(data, start_line)
                 elif isinstance(data, dict) and "lines" in data:
                     data = self._flatten_read_lines({file_path: data})
+                notice = self._encoding_notice([file_path])
+                if notice and isinstance(data, dict):
+                    data["__encoding_notice__"] = notice
                 return self._success(data)
 
             elif operation == "replace_lines":
@@ -693,9 +819,14 @@ class FileIOSkill(BaseSkill):
                 data, err_code, err_msg = self.fileio.batch_read_files(file_paths)
                 if err_code < 0:
                     return self._handle_error(err_code, err_msg, "batch_read")
-                # 给每个文件的内容加 "行号|" 前缀
-                if isinstance(data, dict):
-                    data = {p: self._add_line_numbers(c, 1) for p, c in data.items()}
+                abstain = self._abstain_from_batch(data)
+                if abstain:
+                    return self._handle_error(-9, abstain, "batch_read")
+                # batch_read_files 返回 {"results": {...}, "failed": [...], "errors": [...]}，
+                # 必须先解开 results 再逐文件加行号，并保留失败诊断。
+                data, all_failed = self._unwrap_batch_read(data)
+                if all_failed:
+                    return self._error(data["__read_errors__"])
                 return self._success(data)
 
             elif operation == "batch_write":
@@ -756,8 +887,14 @@ class FileIOSkill(BaseSkill):
                 data, err_code, err_msg = self.fileio.batch_read_lines(files)
                 if err_code < 0:
                     return self._handle_error(err_code, err_msg, "batch_read_lines")
-                # 压缩为 {path: "行号|内容\n行号|内容"}
+                abstain = self._abstain_from_batch(data)
+                if abstain:
+                    return self._handle_error(-9, abstain, "batch_read_lines")
+                # 压缩为 {path: "行号|内容\n行号|内容"}，失败原因随 __read_errors__ 透出
                 data = self._flatten_read_lines(data)
+                if isinstance(data, dict) and "__read_errors__" in data and \
+                        not any(k != "__read_errors__" for k in data):
+                    return self._error(data["__read_errors__"])
                 return self._success(data)
 
             elif operation == "batch_replace_lines":
@@ -939,17 +1076,7 @@ class FileIOSkill(BaseSkill):
             "type": "function",
             "function": {
                 "name": FileIOSkill.name,
-                "description": (
-                    f"文件IO工具。**所有读取操作返回的内容均带 '行号|内容' 前缀**，"
-                    f"行号即文件真实行号（从 1 开始），可直接用于 batch_replace_lines / "
-                    f"batch_delete_lines / batch_insert_lines 的定位。写回时 new_content / content "
-                    f"不要带该前缀（工具侧也会自动剥离）。\n"
-                    f"所有批量操作均支持多文件同时处理，效率更高。{self.operations_desc}"
-                    f"强烈建议：读取大文件或指定行范围时优先使用 batch_read_lines（参数更扁平，"
-                    f"不易触发解析错误），而非 batch_read。batch_read 适用于读取完整的小文件内容。\n\n"
-                    f"【超时说明】每个操作都有超时保护，超时后返回错误码 -4 并附带建议。"
-                    f"如遇超时，请根据建议调整操作方式。"
-                ),
+                "description": self.operations_desc,
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -976,65 +1103,58 @@ class FileIOSkill(BaseSkill):
                         "file_paths": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "文件路径列表，用于 batch_read, batch_exists, batch_get_file_info, batch_create_snapshot。"
-                                           "batch_read 读取每个文件的完整内容，返回 {路径: '行号|内容\\n行号|内容'} 映射。"
-                                           "如需读取指定行范围，请使用 batch_read_lines（支持 start/end 参数，更稳定）。"
-                                           "注意：file_paths 数组元素过多或携带大量上下文时建议分批调用，避免参数过长。"
+                            "description": "绝对路径数组（batch_read/batch_exists/batch_get_file_info/batch_create_snapshot 用）；读取行范围请用 batch_read_lines"
                         },
                         "read_lines_files": {
                             "type": "array",
-                            "description": "批量读取行范围: [{\"file_path\": 路径, \"start\": 行号(从1开始), \"end\": 行号(从1开始)}]。"
-                                           "返回 {路径: '行号|内容\\n行号|内容'}。"
+                            "description": "批量读取行范围: [{\"file_path\": 路径, \"start\": 行号, \"end\": 行号}]（1起，含端点）"
                         },
                         "files": {
                             "type": "object",
-                            "description": "批量写入: {路径: 内容}。内容不要带 '行号|' 前缀。"
+                            "description": "batch_write 映射 {路径: 内容}（不带行号前缀）"
                         },
                         "append_files": {
                             "type": "object",
-                            "description": "批量追加: {路径: 内容}。内容不要带 '行号|' 前缀。"
+                            "description": "batch_append 映射 {路径: 追加内容}（不带行号前缀）"
                         },
                         "replace_lines_files": {
                             "type": "array",
-                            "description": "批量替换行: [{\"file_path\": 路径, \"start\": 行号(从1开始), \"end\": 行号(从1开始), \"new_content\": 内容}] "
-                                           "同一文件可多次出现。new_content 不要带 '行号|' 前缀。"
+                            "description": "批量替换行: [{\"file_path\":路径,\"start\":起行,\"end\":止行,\"new_content\":新内容}]，同文件可多次出现，不带行号前缀"
                         },
                         "insert_lines_files": {
                             "type": "array",
-                            "description": "批量插入行: [{\"file_path\": 路径, \"before_line\": 行号(从1开始), \"content\": 内容}] "
-                                           "插入到该行之前，同一文件可多次出现。content 不要带 '行号|' 前缀。"
+                            "description": "批量插入行: [{\"file_path\":路径,\"before_line\":行号,\"content\":内容}]，插到该行之前，同文件可多次出现，不带行号前缀"
                         },
                         "delete_lines_files": {
                             "type": "array",
-                            "description": "批量删除行: [{\"file_path\": 路径, \"start\": 行号(从1开始), \"end\": 行号(从1开始)}] 同一文件可多次出现"
+                            "description": "批量删除行: [{\"file_path\":路径,\"start\":起行,\"end\":止行}]，同文件可多次出现"
                         },
                         "hash_files": {
                             "type": "object",
-                            "description": "批量计算哈希: {路径: 算法}"
+                            "description": "哈希映射 {路径: 算法}，如 {\"C:/a.py\":\"md5\"}"
                         },
                         "file_path": {
                             "type": "string",
-                            "description": "文件或目录路径 (list/exists/mkdir 使用)"
+                            "description": "文件或目录绝对路径（list/exists/mkdir 使用）"
                         },
                         "recursive": {
                             "type": "boolean",
-                            "description": "是否递归",
+                            "description": "是否递归（list 已改为自适应深度，此参数不控制展开层数）",
                             "default": False
                         },
                         "pattern": {
                             "type": "string",
-                            "description": "文件匹配模式 (list 使用)",
+                            "description": "list 文件名匹配模式，支持逗号分隔如 *.c,*.h",
                             "default": "*"
                         },
                         "with_line_numbers": {
                             "type": "boolean",
-                            "description": "读取时是否包含行号（默认 true；所有读取操作的返回均已带 '行号|内容' 前缀）",
+                            "description": "读取返回是否带 '行号|' 前缀（默认 true）",
                             "default": True
                         },
                         "encoding": {
                             "type": "string",
-                            "description": "文件编码",
-                            "default": "utf-8"
+                            "description": "编码：默认不传自动识别；仅正文明显乱码时传（gbk/gb18030/utf-8/cp949）重读，写回不传沿用识别编码"
                         },
                         "create_parents": {
                             "type": "boolean",
@@ -1048,7 +1168,12 @@ class FileIOSkill(BaseSkill):
         }
 
     def get_tool_info(self) -> str:
-        return self.operations_desc
+        # 供 all_tool_info 目录展示（如 Master 规划用，不直接调用工具），保持精简即可
+        return (
+            "文件读写与目录工具：批量读全文/按行范围读（batch_read_lines 优先）、批量写/追加、"
+            "按行替换/插入/删除、list 自适应目录树（查目录找文件优先于 shell 递归）、exists/mkdir/哈希/快照；"
+            "所有 *_files 参数均为数组，路径用绝对路径。"
+        )
 
     def drop(self) -> None:
         """清理资源"""
