@@ -1,3 +1,25 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
 pydantic>=2.0
+requests
+aiohttp
+gevent
+numpy
+Pillow
+pymupdf>=1.24
+pandas>=2.0
+ruamel.yaml>=0.18
+python-docx
+python-pptx
+openpyxl
+charset-normalizer
+faiss-cpu
+pywinpty; sys_platform == "win32"
+
+# 可选：本地 bge-m3 语义编码器（不装则自动降级为 hash-encoder，记忆系统仍可运行）
+# 安装 CPU 版 torch 可加 --extra-index-url https://download.pytorch.org/whl/cpu
+# sentence-transformers>=3.0
+
+# 可选：未默认启用的动态技能（在 dynamic_skills.json 启用后才需要）
+# nodriver
+# adbutils

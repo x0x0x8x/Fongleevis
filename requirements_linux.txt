@@ -1,10 +1,24 @@
-flask
-flask-socketio
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.0
 requests
-
 aiohttp
 gevent
-# FastAPI 服务层
-fastapi
-uvicorn[standard]
-pydantic
+numpy
+Pillow
+pymupdf>=1.24
+pandas>=2.0
+ruamel.yaml>=0.18
+python-docx
+python-pptx
+openpyxl
+charset-normalizer
+faiss-cpu
+
+# 可选：本地 bge-m3 语义编码器（不装则自动降级为 hash-encoder）
+# 安装 CPU 版 torch 可加 --extra-index-url https://download.pytorch.org/whl/cpu
+# sentence-transformers>=3.0
+
+# 可选：未默认启用的动态技能
+# nodriver
+# adbutils
