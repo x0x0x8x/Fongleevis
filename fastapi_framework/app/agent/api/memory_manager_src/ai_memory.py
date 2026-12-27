@@ -21,9 +21,24 @@ try:
 except ImportError:  # 允许从 src 目录直接运行测试脚本（顶层模块模式）
     from agent_config import get_config, IS_WINDOWS, resolve_platform_path
 
+try:
+    from ..runtime_paths import data_dir as _rt_data_dir
+except ImportError:  # 顶层模块模式回退
+    try:
+        from runtime_paths import data_dir as _rt_data_dir
+    except ImportError:
+        def _rt_data_dir():
+            return None
+
+_RT_DATA = _rt_data_dir()
+_SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+_MODEL_CACHE_FALLBACK = (
+    str(_RT_DATA / "model_cache") if _RT_DATA is not None else os.path.join(_SRC_DIR, "model_cache")
+)
+
 MODEL_CACHE_DIR = resolve_platform_path(
     get_config("agent.memory.model_cache_dir", ""),
-    fallback=os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cache"),
+    fallback=_MODEL_CACHE_FALLBACK,
 )
 os.makedirs(MODEL_CACHE_DIR, exist_ok=True)
 os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
@@ -45,8 +60,11 @@ from typing import List, Dict, Optional, Tuple, Any, Callable, Union
 
 import numpy as np
 
-_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_AI_DB_PATH   = os.path.join(_MODULE_DIR, "ai_memory.db")
+_MODULE_DIR = _SRC_DIR
+DEFAULT_AI_DB_PATH = (
+    str(_RT_DATA / "ai_memory.db") if _RT_DATA is not None
+    else os.path.join(_MODULE_DIR, "ai_memory.db")
+)
 DEFAULT_FAISS_SUBDIR = "faiss_index"
 
 try:

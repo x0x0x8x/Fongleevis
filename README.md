@@ -1054,6 +1054,40 @@ python fastapi_framework/main_agent.py
 
 ---
 
+## Standalone Release Package (no Python required on target machine)
+
+PyInstaller `--onedir` portable packages run on machines without Python installed. PyInstaller **cannot cross-compile**: build the Windows `.exe` on Windows and the Linux binary on Linux (CI workflow `.github/workflows/release.yml` builds both on tag push `v*` and attaches archives to the GitHub Release).
+
+Build locally (run inside a fresh venv with dependencies installed):
+
+```bash
+# Windows (PowerShell)
+python -m venv .venv-build
+.venv-build\Scripts\python.exe -m pip install -r requirements_windows.txt pyinstaller
+.venv-build\Scripts\python.exe packaging\build_release.py
+
+# Linux
+python3 -m venv .venv-build
+.venv-build/bin/python -m pip install -r requirements_linux.txt pyinstaller
+.venv-build/bin/python packaging/build_release.py
+```
+
+Outputs are written to `release_dist/`:
+- Windows: `FongleevisHarness-windows-x64-*.zip`
+- Linux: `FongleevisHarness-linux-x64-*.tar.gz` (glibc compatibility follows the build machine; for older distros build on `ubuntu-22.04`, which CI uses)
+
+### Using the portable package
+
+Unzip anywhere (paths with spaces are fine) and double-click `FongleevisHarness` (`FongleevisHarness.exe` on Windows):
+- Listens on `http://127.0.0.1:5000/agent` by default (auto-increments port if occupied) and opens the browser automatically (`--no-browser` to disable, `PORT`/`--port` to override).
+- Creates and uses a sibling **`data/`** directory for **all writable state**: `config.json`, `.env` (auto-generated random `SFA_SECRET_KEY`), `skills/`, `ai_memory.db`, `faiss_index/`, `docstore_data/`, `log/`, `model_cache/`, `agentspace/`.
+- First run seeds `data/config.json` and `data/skills/` from read-only templates; subsequent restarts **never overwrite** your edited config or skills. External skills still support cross-package imports (`from ...agent_config import ...`).
+- **Upgrading**: replace `FongleevisHarness.exe` (or ELF binary) and `_internal/` with the new version, and keep your existing `data/` directory.
+- Fill in a real API key in `data/config.json` or the web Config Manager (default `YOUR_DEEPSEEK_API_KEY` intentionally triggers ConfigGuard `503` until replaced).
+- Health/self-check without starting the server: run `FongleevisHarness --self-test` (verifies external paths, PDF/DOCX/YAML libs, memory SQLite/FAISS, shell and fileio skills). Note: optional browser/mobile skills that require extra packages (`nodriver`, `adbutils`) or external programs (`node`) are disabled by default and not bundled in the base binary.
+
+---
+
 # Environment
 
 ### Primary

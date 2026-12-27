@@ -24,12 +24,27 @@ IS_MACOS = sys.platform == "darwin"
 # 跨平台路径解析
 # =========================================================
 
-# 项目根目录：app/agent/api/agent_config.py → 向上 4 级 = fastapi_framework
-PROJECT_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-)
-if not os.path.isdir(os.path.join(PROJECT_ROOT, "app")):
-    PROJECT_ROOT = _CURRENT_DIR
+try:
+    from .runtime_paths import data_dir as _rt_data_dir
+except ImportError:  # 支持在 api/ 目录下以顶层模块方式导入
+    try:
+        from runtime_paths import data_dir as _rt_data_dir
+    except ImportError:
+        def _rt_data_dir():
+            return None
+
+_RUNTIME_DATA_DIR = _rt_data_dir()
+
+# ✅ 模块当前目录（提前定义供回退分支使用）
+_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 项目根目录：源码模式向上 4 级 = fastapi_framework；冻结模式用外置 data/ 作为相对路径基准
+if _RUNTIME_DATA_DIR is not None:
+    PROJECT_ROOT = str(_RUNTIME_DATA_DIR)
+else:
+    PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_CURRENT_DIR)))
+    if not os.path.isdir(os.path.join(PROJECT_ROOT, "app")):
+        PROJECT_ROOT = _CURRENT_DIR
 
 # Windows 绝对路径（盘符 E:\... / E:/... 或 UNC \\server\...）
 _WIN_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
@@ -70,9 +85,11 @@ def resolve_platform_path(raw: Any, fallback: Optional[str] = None,
 
 CONFIG_FILE = "config.json"
 
-# ✅ 模块加载时计算当前文件所在目录的绝对路径
-_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-_CONFIG_FILE_ABSOLUTE_PATH = os.path.join(_CURRENT_DIR, CONFIG_FILE)
+# 配置文件路径：冻结模式放在外置 data/config.json（用户可编辑且升级不丢），源码模式保持原位置
+if _RUNTIME_DATA_DIR is not None:
+    _CONFIG_FILE_ABSOLUTE_PATH = os.path.join(str(_RUNTIME_DATA_DIR), CONFIG_FILE)
+else:
+    _CONFIG_FILE_ABSOLUTE_PATH = os.path.join(_CURRENT_DIR, CONFIG_FILE)
 
 # =========================================================
 # 配置加载

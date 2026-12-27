@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import asyncio
 import queue
 import threading
@@ -27,7 +28,10 @@ router = APIRouter(prefix="/agent", tags=['agent'])
 # 记忆可视化/编辑/迁移接口（/agent/memory-*）
 # registry 只展开 router.routes 一层，故直接把端点对象并入，避免 include_router 的嵌套包装
 router.routes.extend(memory_viz_router.routes)
-STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "agent")
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    STATIC_DIR = os.path.join(sys._MEIPASS, "app", "static", "agent")
+else:
+    STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "agent")
 
 
 # ========== 配置环境守卫（ConfigGuard） ==========

@@ -37,8 +37,15 @@ class SkillManager:
         self.mcp_skills: List[BaseSkill] = []
         self.all_skills: Dict[str, BaseSkill] = {}
 
-        # 配置目录：默认与 skill_main.py 同目录；测试可注入临时目录隔离
-        self._config_dir = Path(config_dir) if config_dir else Path(__file__).parent
+        # 配置目录：默认与 skill_main.py 同目录；测试可注入临时目录隔离；
+        # 打包冻结版通过 MYAGENT_SKILLS_DIR 指向外置可写 data/skills
+        env_skills_dir = (os.environ.get("MYAGENT_SKILLS_DIR") or "").strip()
+        if config_dir is not None:
+            self._config_dir = Path(config_dir)
+        elif env_skills_dir:
+            self._config_dir = Path(env_skills_dir)
+        else:
+            self._config_dir = Path(__file__).parent
         self._dynamic_config_path = self._config_dir / "dynamic_skills.json"
 
         # 并发控制：插拔/配置读写串行化；_executing 记录各技能在途执行数
@@ -248,18 +255,32 @@ class SkillManager:
             if parent_dir not in sys.path:
                 sys.path.insert(0, parent_dir)
 
-            project_root = path_obj.parent.parent.parent.parent
-            if str(project_root) not in sys.path:
-                sys.path.insert(0, str(project_root))
+            # 判断是否为打包版外置技能目录（不在源码 __init__.py 包链内，但需完整包命名空间）
+            env_skills_dir = (os.environ.get("MYAGENT_SKILLS_DIR") or "").strip()
+            in_external_skills = False
+            if env_skills_dir:
+                try:
+                    path_obj.resolve().relative_to(Path(env_skills_dir).expanduser().resolve())
+                    in_external_skills = True
+                except ValueError:
+                    in_external_skills = False
+
+            if not in_external_skills:
+                project_root = path_obj.parent.parent.parent.parent
+                if str(project_root) not in sys.path:
+                    sys.path.insert(0, str(project_root))
 
             # 计算技能在项目中的完整点分包名（如 app.agent.api.skill_manager.shell），
             # 这样技能内部的相对导入（如 from ...agent_config import ...）才能正确向上解析；
-            # 若目录不在任何包内，则退回为顶层模块名。
+            # 若目录不在任何包内，则退回为顶层模块名；打包版外置技能目录则归属当前
+            # skill_manager 所在包命名空间，确保 from ...agent_config 等跨层相对导入可用。
             module_name = skill_name
             _cur = path_obj
             while (_cur.parent / "__init__.py").exists():
                 module_name = f"{_cur.parent.name}.{module_name}"
                 _cur = _cur.parent
+            if in_external_skills and "." not in module_name and __package__:
+                module_name = f"{__package__}.{skill_name}"
 
             spec = importlib.util.spec_from_file_location(
                 module_name,

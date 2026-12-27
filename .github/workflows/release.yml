@@ -1,0 +1,68 @@
+name: Build Release Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python_version: "3.13"
+            req_file: requirements_windows.txt
+          - os: ubuntu-22.04
+            python_version: "3.12"
+            req_file: requirements_linux.txt
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python_version }}
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ${{ matrix.req_file }} pyinstaller
+
+      - name: Build onedir package
+        run: python packaging/build_release.py --out-dir dist --work-dir build_tmp
+
+      - name: Smoke self-test (Linux)
+        if: runner.os == 'Linux'
+        run: ./dist/FongleevisHarness/FongleevisHarness --self-test --data-dir /tmp/fh_selftest_data
+
+      - name: Smoke self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\dist\FongleevisHarness\FongleevisHarness.exe --self-test --data-dir $env:RUNNER_TEMP\fh_selftest_data
+
+      - name: Rename archive to tag version (tag push only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          mkdir -p release_assets
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            cp dist/*.zip "release_assets/FongleevisHarness-${TAG}-windows-x64.zip"
+          else
+            cp dist/*.tar.gz "release_assets/FongleevisHarness-${TAG}-linux-x64.tar.gz"
+          fi
+
+      - name: Upload archives to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" release_assets/* --clobber
