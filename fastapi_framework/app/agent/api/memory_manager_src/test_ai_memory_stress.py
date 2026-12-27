@@ -24,10 +24,14 @@ from typing import List, Dict, Tuple, Any
 
 import numpy as np
 
+_API_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
+
 # ==================================================================
 # 环境
 # ==================================================================
-_TMP_ROOT = r"C:\1temp"
+_TMP_ROOT = tempfile.gettempdir()
 os.makedirs(_TMP_ROOT, exist_ok=True)
 TMP_DIR = tempfile.mkdtemp(prefix="ai_stress_full_", dir=_TMP_ROOT)
 DB_PATH = os.path.join(TMP_DIR, "stress.db")
@@ -36,7 +40,7 @@ IDX_DIR = os.path.join(TMP_DIR, "faiss_index")
 from ai_memory import (
     AIMemoryEngine, get_ai_memory, build_encoder,
     MEMORY_TYPE_NORMAL, MEMORY_TYPE_EXPERIENCE,
-    DEFAULT_MAX_EXPERIENCE_TOKENS,
+    DEFAULT_MAX_EXPERIENCE_TOKENS, GLOBAL_EXPERIENCE_SCOPE,
     TIME_LEVEL_WINDOWS, _compute_time_window, _estimate_tokens,
 )
 
@@ -153,7 +157,7 @@ def _enc_one(text: str) -> np.ndarray:
 def _new_engine(space_id: str) -> AIMemoryEngine:
     return get_ai_memory(
         space_id=space_id, db_path=DB_PATH, faiss_dir=IDX_DIR,
-        encoder_prefer="st",
+        encoder_prefer="st", degrade_warning=False,
     )
 
 
@@ -163,7 +167,7 @@ def _write_pool(eng: AIMemoryEngine, n: int, base_ts: float,
     mids: List[int] = []
     for i in range(n):
         content, emb = _POOL[i % len(_POOL)]
-        _, m, _ = eng.write(
+        _, m, _ = eng._write_at(
             raw_content=f"[用户消息] {content}",
             memories=[{"content": content, "type": MEMORY_TYPE_NORMAL,
                        "embedding": emb}],
@@ -181,7 +185,7 @@ def _write_special(eng: AIMemoryEngine, texts: List[str],
     vecs = _encode_batch(texts, batch_size=32)
     mids: List[int] = []
     for i, (text, v) in enumerate(zip(texts, vecs)):
-        _, m, _ = eng.write(
+        _, m, _ = eng._write_at(
             raw_content=f"[用户消息] {text}",
             memories=[{"content": text, "type": MEMORY_TYPE_NORMAL,
                        "embedding": v}],
@@ -366,7 +370,7 @@ def t_PB2():
     try:
         n_exp = con.execute(
             "SELECT COUNT(*) FROM ai_experience WHERE space_id=?",
-            (eng.space_id,),
+            (GLOBAL_EXPERIENCE_SCOPE,),
         ).fetchone()[0]
     finally:
         con.close()
@@ -503,7 +507,7 @@ def t_PD5():
     for d in range(30):
         for j in range(100):
             content, emb = _POOL[(d*100+j) % len(_POOL)]
-            _, _, _ = eng.write(f"[用户消息] {content}",
+            _, _, _ = eng._write_at(f"[用户消息] {content}",
                                [{"content": content, "type": MEMORY_TYPE_NORMAL,
                                  "embedding": emb}],
                                timestamp=base + d * DAY + j * 60)
@@ -525,7 +529,7 @@ def t_PD6():
     for d in range(30):
         for j in range(100):
             content, emb = _POOL[(d*100+j) % len(_POOL)]
-            _, _, _ = eng.write(f"[用户消息] {content}",
+            _, _, _ = eng._write_at(f"[用户消息] {content}",
                                [{"content": content, "type": MEMORY_TYPE_NORMAL,
                                  "embedding": emb}],
                                timestamp=base + d * DAY + j * 60)
@@ -547,7 +551,7 @@ def t_PD7():
     for d in range(30):
         for j in range(100):
             content, emb = _POOL[(d*100+j) % len(_POOL)]
-            _, _, _ = eng.write(f"[用户消息] {content}",
+            _, _, _ = eng._write_at(f"[用户消息] {content}",
                                [{"content": content, "type": MEMORY_TYPE_NORMAL,
                                  "embedding": emb}],
                                timestamp=base + d * DAY + j * 60)
@@ -849,7 +853,7 @@ def t_PH1():
         all_texts.append(dislike_texts[i])
     vecs = _encode_batch(all_texts)
     for i, (t, v) in enumerate(zip(all_texts, vecs)):
-        eng.write(f"[用户消息] {t}",
+        eng._write_at(f"[用户消息] {t}",
                  [{"content": t, "type": MEMORY_TYPE_NORMAL, "embedding": v}],
                  timestamp=base + i * 60)
     qv = _enc_one("用户对辣味的偏好")
@@ -867,7 +871,7 @@ def t_PH2():
     ts = 1_700_123_456.0
     text = "用户询问了 SQL 索引的选择性优化"
     emb = _enc_one(text)
-    eng.write("[用户消息] SQL 优化",
+    eng._write_at("[用户消息] SQL 优化",
              [{"content": text, "type": MEMORY_TYPE_NORMAL, "embedding": emb}],
              timestamp=ts)
     qv = _enc_one(TOPIC_QUERIES["database"])
@@ -1138,7 +1142,7 @@ def t_PL1():
     for topic in TOPIC_MEMS:
         items = _POOL_BY_TOPIC[topic][:n_per_topic]
         for content, emb in items:
-            _, mid, _ = eng.write(
+            _, mid, _ = eng._write_at(
                 f"[用户消息] {topic}",
                 [{"content": content, "type": MEMORY_TYPE_NORMAL,
                   "embedding": emb}],
@@ -1184,7 +1188,7 @@ def t_PL3():
     vecs = _encode_batch(all_texts, batch_size=32)
     target_ids = set()
     for i, (t, v) in enumerate(zip(all_texts, vecs)):
-        _, m, _ = eng.write(
+        _, m, _ = eng._write_at(
             f"[用户消息] {t}",
             [{"content": t, "type": MEMORY_TYPE_NORMAL, "embedding": v}],
             timestamp=base + i,
@@ -1244,7 +1248,7 @@ def t_PE9():
     base_ts = 1_700_000_000.0
     event_exp_pairs = []
     for i in range(500):
-        eid, _, exp_ids = eng.write(
+        eid, _, exp_ids = eng._write_at(
             f"[用户消息] 讨论主题 {i}",
             [
                 {"content": f"用户询问了主题 {i} 的实现细节",
@@ -1269,7 +1273,7 @@ def t_PE9():
     try:
         cnt_null = con.execute(
             "SELECT COUNT(*) FROM ai_experience WHERE space_id=? AND source_event_id IS NULL",
-            (eng.space_id,),
+            (GLOBAL_EXPERIENCE_SCOPE,),
         ).fetchone()[0]
     finally:
         con.close()
@@ -1309,7 +1313,7 @@ def t_PE11():
         row = con.execute(
             "SELECT exp_id, timestamp FROM ai_experience WHERE space_id=? "
             "ORDER BY timestamp ASC LIMIT 1",
-            (eng.space_id,),
+            (GLOBAL_EXPERIENCE_SCOPE,),
         ).fetchone()
     finally:
         con.close()

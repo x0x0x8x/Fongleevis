@@ -23,13 +23,18 @@ import numpy as np
 # ==================================================================
 # 环境
 # ==================================================================
-_TMP_ROOT = r"C:\1temp"
+_TMP_ROOT = tempfile.gettempdir()
 os.makedirs(_TMP_ROOT, exist_ok=True)
 TMP_DIR = tempfile.mkdtemp(prefix="ai_test_", dir=_TMP_ROOT)
 DB_PATH = os.path.join(TMP_DIR, "ai.db")
 IDX_DIR = os.path.join(TMP_DIR, "faiss_index")
 
 USE_REAL_EMBEDDING = True
+
+# 允许从 src 目录直接运行：让 ai_memory 顶层导入模式能找到 agent_config
+_API_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
 
 from ai_memory import (
     AIMemoryEngine,
@@ -68,12 +73,14 @@ def _mock_encoder(text: str) -> np.ndarray:
 
 
 def _new_engine(space_id: str) -> AIMemoryEngine:
+    # 关闭降级提醒：既有 77 个用例断言的是记忆条目本身，提醒项属于生产可观测性附加物
     if USE_REAL_EMBEDDING:
         return get_ai_memory(space_id=space_id, db_path=DB_PATH,
-                             faiss_dir=IDX_DIR, encoder_prefer="st")
+                             faiss_dir=IDX_DIR, encoder_prefer="st",
+                             degrade_warning=False)
     return get_ai_memory(space_id=space_id, db_path=DB_PATH,
                          faiss_dir=IDX_DIR, encoder=_mock_encoder,
-                         dim=DEFAULT_EMBEDDING_DIM)
+                         dim=DEFAULT_EMBEDDING_DIM, degrade_warning=False)
 
 
 def _enc(text: str) -> np.ndarray:
@@ -550,13 +557,13 @@ def t_D5():
     eng = _new_engine("d5"); eng.clear()
     base = 1_700_000_000.0
     mem_text = "用户询问了 Python 协程的实现原理"
-    _, m_in, _ = eng.write("[用户消息] 讨论 Python 协程",
+    _, m_in, _ = eng._write_at("[用户消息] 讨论 Python 协程",
                           [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                           timestamp=base)
-    _, m_5d, _ = eng.write("[用户消息] 讨论 Python 协程",
+    _, m_5d, _ = eng._write_at("[用户消息] 讨论 Python 协程",
                           [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                           timestamp=base - 5 * 86400)
-    _, m_3h, _ = eng.write("[用户消息] 讨论 Python 协程",
+    _, m_3h, _ = eng._write_at("[用户消息] 讨论 Python 协程",
                           [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                           timestamp=base + 3 * 3600)
     qv = _enc(_query_for("python"))
@@ -573,10 +580,10 @@ def t_D6():
     eng = _new_engine("d6"); eng.clear()
     base = 1_700_000_000.0
     mem_text = "用户询问了 SQL 索引优化的策略"
-    _, m_in, _ = eng.write("[用户消息] SQL 优化",
+    _, m_in, _ = eng._write_at("[用户消息] SQL 优化",
                           [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                           timestamp=base - 12 * 3600)
-    _, m_out, _ = eng.write("[用户消息] SQL 优化",
+    _, m_out, _ = eng._write_at("[用户消息] SQL 优化",
                            [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                            timestamp=base - 3 * 86400)
     qv = _enc(_query_for("database"))
@@ -592,10 +599,10 @@ def t_D7():
     eng = _new_engine("d7"); eng.clear()
     base = 1_700_000_000.0
     mem_text = "用户询问了 HTTP 协议的超时处理"
-    _, m_in, _ = eng.write("[用户消息] HTTP 问题",
+    _, m_in, _ = eng._write_at("[用户消息] HTTP 问题",
                           [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                           timestamp=base - 20 * 86400)
-    _, m_out, _ = eng.write("[用户消息] HTTP 问题",
+    _, m_out, _ = eng._write_at("[用户消息] HTTP 问题",
                            [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
                            timestamp=base - 60 * 86400)
     qv = _enc(_query_for("network"))
@@ -610,7 +617,7 @@ def t_D7():
 def t_D8():
     eng = _new_engine("d8"); eng.clear()
     base = 1_700_000_000.0
-    eng.write("[用户消息] Python 问题",
+    eng._write_at("[用户消息] Python 问题",
              [{"content": "用户询问了 Python 装饰器的用法", "type": MEMORY_TYPE_NORMAL}],
              timestamp=base)
     qv = _enc(_query_for("python"))
@@ -629,7 +636,7 @@ def t_E1():
     base = 1_700_000_000.0
     topics = ["python", "database", "frontend", "network", "security"]
     for i, topic in enumerate(topics):
-        eng.write(f"[用户消息] 讨论 {topic}",
+        eng._write_at(f"[用户消息] 讨论 {topic}",
                  [{"content": TOPIC_DATA[topic]["mems"][0], "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i)
     qv = _enc(_query_for("python"))
@@ -646,7 +653,7 @@ def t_E2():
         skip("mock encoder 无法验证语义粒度")
     eng = _new_engine("e2"); eng.clear()
     base = 1_700_000_000.0
-    _, mids, _ = eng.write("[推理输出] 综合分析报告", [
+    _, mids, _ = eng._write_at("[推理输出] 综合分析报告", [
         {"content": "用户提到 Q4 财报营收增长 20%", "type": MEMORY_TYPE_NORMAL},
         {"content": "报告由 Python 脚本自动生成", "type": MEMORY_TYPE_NORMAL},
         {"content": "报告由张三负责撰写和校对", "type": MEMORY_TYPE_NORMAL},
@@ -669,7 +676,7 @@ def t_E3():
     base = 1_700_000_000.0
     mems = _mems_for("python", 5)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python 讨论 #{i}",
+        eng._write_at(f"[用户消息] Python 讨论 #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i)
     qv = _enc(_query_for("python"))
@@ -686,7 +693,7 @@ def t_E4():
     base = 1_700_000_000.0
     mems = _mems_for("python", 20)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python 讨论 #{i}",
+        eng._write_at(f"[用户消息] Python 讨论 #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -703,7 +710,7 @@ def t_E5():
     base = 1_700_000_000.0
     mems = _mems_for("python", 30)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python 讨论 #{i}",
+        eng._write_at(f"[用户消息] Python 讨论 #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -724,10 +731,10 @@ def t_E6():
     eng = _new_engine("e6"); eng.clear()
     base = 1_700_000_000.0
     mem_text = "用户询问了 Python 协程的实现原理"
-    eng.write("[用户消息] Python",
+    eng._write_at("[用户消息] Python",
              [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
              timestamp=base)
-    eng.write("[用户消息] Python",
+    eng._write_at("[用户消息] Python",
              [{"content": mem_text, "type": MEMORY_TYPE_NORMAL}],
              timestamp=base - 10 * 86400)
     qv = _enc(_query_for("python"))
@@ -746,7 +753,7 @@ def t_E7():
     base = 1_700_000_000.0
     mems = _mems_for("python", 10)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -765,7 +772,7 @@ def t_F1():
     base = 1_700_000_000.0
     mems = _mems_for("python", 60)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -782,7 +789,7 @@ def t_F2():
     base = 1_700_000_000.0
     mems = _mems_for("python", 80)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -797,7 +804,7 @@ def t_F3():
     base = 1_700_000_000.0
     mems = _mems_for("python", 50)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -812,7 +819,7 @@ def t_F4():
     base = 1_700_000_000.0
     mems = _mems_for("python", 60)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -830,7 +837,7 @@ def t_F4b():
     base = 1_700_000_000.0
     mems = _mems_for("python", 60)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -854,7 +861,7 @@ def t_F5():
     base = 1_700_000_000.0
     mems = _mems_for("python", 100)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -871,7 +878,7 @@ def t_F6():
     base = 1_700_000_000.0
     mems = _mems_for("python", 100)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -885,7 +892,7 @@ def t_F7():
     base = 1_700_000_000.0
     mems = _mems_for("python", 3)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -988,10 +995,10 @@ def t_G5():
 def t_H1():
     eng = _new_engine("h1"); eng.clear()
     base = 1_700_000_000.0
-    eng.write("[用户消息] 聊口味偏好",
+    eng._write_at("[用户消息] 聊口味偏好",
              [{"content": "用户表示自己很喜欢吃辣的菜", "type": MEMORY_TYPE_NORMAL}],
              timestamp=base)
-    eng.write("[用户消息] 更正口味",
+    eng._write_at("[用户消息] 更正口味",
              [{"content": "用户澄清自己其实不太能吃辣", "type": MEMORY_TYPE_NORMAL}],
              timestamp=base + 3600)
     qv = _enc("用户对辣味的偏好")
@@ -1007,7 +1014,7 @@ def t_H1():
 def t_H2():
     eng = _new_engine("h2"); eng.clear()
     ts = 1_700_123_456.0
-    eng.write("[用户消息] 讨论",
+    eng._write_at("[用户消息] 讨论",
              [{"content": "用户询问了 Redis 缓存的淘汰策略", "type": MEMORY_TYPE_NORMAL}],
              timestamp=ts)
     qv = _enc("Redis 缓存")
@@ -1089,7 +1096,7 @@ def t_I5():
     base = 1_700_000_000.0
     mems = _mems_for("python", 30)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     n = eng.enforce_capacity(max_count=10, ratio=0.20)
@@ -1103,7 +1110,7 @@ def t_I6():
     for i in range(30):
         topic = list(TOPIC_DATA.keys())[i % 7]
         m = TOPIC_DATA[topic]["mems"][0]
-        eng.write(f"[用户消息] 讨论 #{i}",
+        eng._write_at(f"[用户消息] 讨论 #{i}",
                  [{"content": f"会话{i}：{m}", "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     eng.enforce_capacity(max_count=10, ratio=0.20)
@@ -1309,7 +1316,7 @@ def t_K4():
     base = 1_700_000_000.0
     mems = _mems_for("python", 5)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i)
     con = sqlite3.connect(DB_PATH)
@@ -1357,7 +1364,7 @@ def t_L1():
     ts = base
     for topic in TOPIC_DATA:
         for i, m in enumerate(TOPIC_DATA[topic]["mems"]):
-            _, mids, _ = eng.write(f"[用户消息] 讨论 {topic}",
+            _, mids, _ = eng._write_at(f"[用户消息] 讨论 {topic}",
                                   [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                                   timestamp=ts)
             topic_mids.setdefault(topic, set()).add(mids[0])
@@ -1384,7 +1391,7 @@ def t_L2():
     base = 1_700_000_000.0
     mems = _mems_for("python", 20)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python 讨论 #{i}",
+        eng._write_at(f"[用户消息] Python 讨论 #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i * 60)
     qv = _enc(_query_for("python"))
@@ -1410,14 +1417,14 @@ def t_L3():
     ts = base
     target_ids = set()
     for i in range(100):
-        _, m, _ = eng.write(f"[用户消息] Python 编程 #{i}",
+        _, m, _ = eng._write_at(f"[用户消息] Python 编程 #{i}",
                            [{"content": f"用户询问了 Python 协程的并发实现方案 {i}",
                              "type": MEMORY_TYPE_NORMAL}],
                            timestamp=ts)
         target_ids.add(m[0])
         ts += 60
     for i in range(200):
-        eng.write(f"[用户消息] Python 动物 #{i}",
+        eng._write_at(f"[用户消息] Python 动物 #{i}",
                  [{"content": f"用户询问了 Python 蛇的饲养方法和习性 {i}",
                    "type": MEMORY_TYPE_NORMAL}],
                  timestamp=ts)
@@ -1437,7 +1444,7 @@ def t_L4():
     base = 1_700_000_000.0
     mems = _mems_for("python", 10)
     for i, m in enumerate(mems):
-        eng.write(f"[用户消息] Python #{i}",
+        eng._write_at(f"[用户消息] Python #{i}",
                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
                  timestamp=base + i)
     em = eng.add_experience("用户偏好结论先行的回答方式")
@@ -1445,6 +1452,373 @@ def t_L4():
     results = eng.recall(query_vector=qv, top_k=5, max_rounds=1)
     ret_exp = {r["memory_id"] for r in results if r["hit_kind"] == "experience"}
     assert_eq(ret_exp, {em}, "经验应全量返回")
+
+
+# ==================================================================
+# M · 数组查询（多词映射召回）
+# ==================================================================
+
+@case("M1", "数组查询：并集召回且不重复")
+def t_M1():
+    eng = _new_engine("m1"); eng.clear()
+    base = 1_700_000_000.0
+    for i, topic in enumerate(["python", "database"]):
+        for j, m in enumerate(_mems_for(topic, 2)):
+            eng._write_at(f"[用户消息] 讨论 {topic} #{j}",
+                      [{"content": m, "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i * 10 + j)
+    results = eng.recall(
+        query_text=[_query_for("python"), _query_for("database")],
+        top_k=2, max_rounds=1, max_tokens=None, score_threshold=None,
+    )
+    ids = [r["memory_id"] for r in results]
+    assert_eq(len(ids), len(set(ids)), "同一 memory_id 不应重复出现")
+    assert_ge(len(results), 1)
+
+
+@case("M2", "复合键：exp_id 与 memory_id 撞号不漏召回")
+def t_M2():
+    eng = _new_engine("m2"); eng.clear()
+    # 重置两张表的自增序列，构造 exp_id == memory_id == 1 的必然撞号场景
+    with eng._new_conn() as conn:
+        with conn:
+            conn.execute(
+                "DELETE FROM sqlite_sequence WHERE name IN ('ai_memory','ai_experience')"
+            )
+    base = 1_700_000_000.0
+    normal = _mems_for("python", 1)[0]
+    eng._write_at(f"[用户消息] {normal}",
+              [{"content": normal, "type": MEMORY_TYPE_NORMAL}],
+              timestamp=base)
+    eng.add_experience(EXPERIENCE_TEXTS[0])
+    results = eng.recall(
+        query_text=_query_for("python"), top_k=2, max_rounds=2,
+        max_tokens=None, score_threshold=None,
+    )
+    kinds = [r["hit_kind"] for r in results]
+    assert_true("experience" in kinds, "经验应被召回")
+    assert_true(any(k in ("bullseye", "radiation") for k in kinds),
+                "与 exp_id=1 撞号的普通记忆不应被经验整条吃掉")
+
+
+@case("M3", "单字符串与单元素数组等价")
+def t_M3():
+    eng = _new_engine("m3"); eng.clear()
+    base = 1_700_000_000.0
+    q = _query_for("python")
+    for i, m in enumerate(_mems_for("python", 5)):
+        eng._write_at(f"[用户消息] Python #{i}",
+                  [{"content": m, "type": MEMORY_TYPE_NORMAL}],
+                  timestamp=base + i)
+    kw = dict(top_k=2, max_rounds=1, max_tokens=None, score_threshold=None)
+    r_str = eng.recall(query_text=q, **kw)
+    r_arr = eng.recall(query_text=[q], **kw)
+    assert_eq({r["memory_id"] for r in r_str},
+              {r["memory_id"] for r in r_arr})
+
+
+@case("M4", "空数组仅返回经验项")
+def t_M4():
+    eng = _new_engine("m4"); eng.clear()
+    exp_ids = [eng.add_experience(txt) for txt in EXPERIENCE_TEXTS[:2]]
+    results = eng.recall(query_text=[], top_k=2, max_rounds=1)
+    assert_eq({r["memory_id"] for r in results}, set(exp_ids))
+
+
+@case("M5", "encoder 降级时结果末尾追加提醒，正常时不追加")
+def t_M5():
+    eng = get_ai_memory(
+        space_id="m5", db_path=DB_PATH, faiss_dir=IDX_DIR,
+        encoder=_mock_encoder, dim=DEFAULT_EMBEDDING_DIM,
+        degrade_warning=True,
+    )
+    try:
+        kw = dict(query_text=_query_for("python"), top_k=2, max_rounds=1,
+                  max_tokens=None, score_threshold=None)
+        normal = eng.recall(**kw)
+        assert_true(all(not r.get("is_warning") for r in normal),
+                    "未降级时不应出现提醒项")
+
+        eng._encoder_degraded = True  # 模拟 bge-m3 加载失败后的降级状态
+        degraded = eng.recall(**kw)
+        assert_true(degraded[-1].get("is_warning") is True,
+                    "降级时末尾应追加提醒项")
+        assert_true("hash-encoder" in degraded[-1]["memory_content"],
+                    "提醒应说明降级原因")
+        assert_true(all(not r.get("is_warning") for r in degraded[:-1]),
+                    "提醒只应追加一条且位于末尾")
+    finally:
+        eng.close()
+
+
+@case("M6", "经验表独立读取接口：全量/过滤/分页/排序")
+def t_M6():
+    eng = _new_engine("m6"); eng.clear()
+    base = 1_700_000_000.0
+    eid = eng.add_event("[用户消息] 来源事件", timestamp=base)
+    ids = [
+        eng.add_experience("经验A", source_event_id=eid, timestamp=base + 1),
+        eng.add_experience("经验B", timestamp=base + 2),
+        eng.add_experience("经验C", timestamp=base + 3),
+    ]
+
+    all_exps = eng.get_experiences()
+    assert_eq([r["exp_id"] for r in all_exps], ids)
+    assert_eq([r["exp_content"] for r in all_exps], ["经验A", "经验B", "经验C"])
+    assert_true(all(r["memory_type"] == MEMORY_TYPE_EXPERIENCE for r in all_exps))
+    assert_true(all(r["event_raw"] is None for r in all_exps))
+
+    by_event = eng.get_experiences(source_event_id=eid)
+    assert_eq([r["exp_id"] for r in by_event], [ids[0]])
+
+    page = eng.get_experiences(limit=1, offset=1)
+    assert_eq([r["exp_id"] for r in page], [ids[1]])
+
+    desc = eng.get_experiences(order_desc=True, limit=1)
+    assert_eq([r["exp_id"] for r in desc], [ids[-1]])
+
+    assert_eq(eng.get_experiences(exp_ids=[]), [])
+    assert_eq([r["exp_id"] for r in eng.get_experiences(exp_ids=[ids[2]])], [ids[2]])
+
+
+# ==================================================================
+# M7: 就近无条件召回
+# ==================================================================
+
+@case("M7", "就近召回：默认关闭时不出现 recent 项")
+def t_M7_default_off():
+    eng = _new_engine("m7_off"); eng.clear()
+    base = 1_700_000_000.0
+    for i in range(5):
+        eng._write_at(f"[用户消息] 就近默认关闭 #{i}",
+                      [{"content": f"记忆{i}", "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i)
+    # 不传 include_recent → 读配置(默认 false)
+    r = eng.recall(query_vector=None)
+    assert_true(all(x.get("hit_kind") != "recent" for x in r),
+                "默认关闭时不应有 recent 项")
+    # 显式关闭
+    r2 = eng.recall(query_vector=None, include_recent=False)
+    assert_true(all(x.get("hit_kind") != "recent" for x in r2),
+                "显式关闭时不应有 recent 项")
+    eng.close()
+
+
+@case("M7", "就近召回：打开后无条件返回最近记忆，且按时间升序")
+def t_M7_basic():
+    eng = _new_engine("m7_basic"); eng.clear()
+    base = 1_700_000_000.0
+    for i in range(5):
+        eng._write_at(f"[事件] #{i}",
+                      [{"content": f"记忆{i}", "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i)
+    # query 完全无关，就近仍应返回
+    qv = _enc("完全不相关的查询zzzz")
+    r = eng.recall(query_vector=qv, top_k=1, max_rounds=1,
+                   include_recent=True, recent_n=3, recent_max_tokens=1000)
+    recents = [x for x in r if x.get("hit_kind") == "recent"]
+    assert_eq(len(recents), 3, "应返回 3 条就近记忆")
+    # 本轮改动：就近项带 event_raw 原文，供注入正式上下文（P2/P3）
+    assert_eq([x["event_raw"] for x in recents], ["[事件] #2", "[事件] #3", "[事件] #4"],
+              "就近项应带最近三条的事件原文")
+    ts = [x["timestamp"] for x in recents]
+    assert_true(ts == sorted(ts), "结果按时间升序")
+    eng.close()
+
+
+@case("M7", "就近召回：带原文、按 size 封顶（超长条降级记忆点、不断档）")
+def t_M7_raw_with_size_cap():
+    eng = _new_engine("m7_rawsize"); eng.clear()
+    base = 1_700_000_000.0
+    short = "[事件] 短消息"
+    long_raw = "[事件] " + "超长文本" * 5000  # 单条远超 size 上限
+    eng._write_at(short, [{"content": "短记忆", "type": MEMORY_TYPE_NORMAL}],
+                  timestamp=base)
+    eng._write_at(long_raw, [{"content": "长记忆", "type": MEMORY_TYPE_NORMAL}],
+                  timestamp=base + 1)
+
+    # size 上限 100：最新超长条不跳过、改用该条记忆点；较早短条仍是原文；序列不断档
+    r = eng.recall(query_vector=None, include_recent=True, max_tokens=1000000,
+                   recent_n=10, recent_max_tokens=100000, recent_max_size=100)
+    recents = [x for x in r if x.get("hit_kind") == "recent"]
+    assert_eq(len(recents), 2, "两条都应在，超长条降级而非跳过（就近序列不断档）")
+    assert_eq(recents[0]["event_raw"], short, "较早的短条仍是原文")
+    assert_eq(recents[0]["inject_kind"], "raw", "短条标记为原文")
+    assert_eq(recents[1]["event_raw"], "长记忆", "超长条降级为该条记忆点")
+    assert_eq(recents[1]["inject_kind"], "memory_point", "超长条标记为记忆点")
+    assert_true(all(x["timestamp"] for x in recents), "降级项仍保留时间戳/位置")
+
+    # size 上限放宽到足够大：两条都进，且原文完整回传
+    r2 = eng.recall(query_vector=None, include_recent=True, max_tokens=1000000,
+                    recent_n=10, recent_max_tokens=100000, recent_max_size=100000)
+    recents2 = [x for x in r2 if x.get("hit_kind") == "recent"]
+    assert_eq(len(recents2), 2, "size 足够大时两条都应返回")
+    assert_true(any(x["event_raw"] == long_raw for x in recents2), "超长原文应完整回传")
+    assert_true(all(x["inject_kind"] == "raw" for x in recents2), "预算充足时均为原文")
+    eng.close()
+
+
+@case("M7", "召回侧记忆点上下文：get_recent_memory_context 取记忆点、按字符封顶")
+def t_M7_memory_point_context():
+    eng = _new_engine("m7_mpctx"); eng.clear()
+    base = 1_700_000_000.0
+    eng._write_at("[事件原文A] 很长很长的原文内容不应出现在记忆点上下文里",
+                  [{"content": "记忆点甲", "type": MEMORY_TYPE_NORMAL}], timestamp=base)
+    eng._write_at("[事件原文B] 另一段长原文",
+                  [{"content": "记忆点乙", "type": MEMORY_TYPE_NORMAL}], timestamp=base + 1)
+
+    ctx = eng.get_recent_memory_context(max_chars=100)
+    assert_in("记忆点甲", ctx, "应含较早的记忆点")
+    assert_in("记忆点乙", ctx, "应含较新的记忆点")
+    assert_not_in("很长很长的原文", ctx, "不应含事件原文")
+    assert_true(ctx.index("记忆点甲") < ctx.index("记忆点乙"), "应按时间升序拼接")
+
+    ctx2 = eng.get_recent_memory_context(max_chars=4)
+    assert_eq(ctx2, "记忆点乙", "字符上限应生效，只取最新一条")
+    eng.close()
+
+
+@case("M7", "就近召回：条数上限与 token 上限双触发取交集")
+def t_M7_limits():
+    eng = _new_engine("m7_limits"); eng.clear()
+    base = 1_700_000_000.0
+    for i in range(10):
+        eng._write_at(f"[事件] #{i}",
+                      [{"content": "记忆" + str(i) + "内容很长" * 5,
+                        "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i)
+    # 条数上限 2
+    r1 = eng.recall(query_vector=None, include_recent=True,
+                    recent_n=2, recent_max_tokens=100000)
+    assert_eq(len([x for x in r1 if x.get("hit_kind") == "recent"]), 2,
+              "条数上限应生效")
+    # token 上限很小：每条约 (2 + 30) token，给 10 token 应一条都取不到
+    r2 = eng.recall(query_vector=None, include_recent=True,
+                    recent_n=10, recent_max_tokens=1)
+    assert_eq(len([x for x in r2 if x.get("hit_kind") == "recent"]), 0,
+              "token 上限应生效，超阈值即停")
+    eng.close()
+
+
+@case("M7", "就近召回：经验不进就近通道")
+def t_M7_no_experience():
+    eng = _new_engine("m7_noexp"); eng.clear()
+    base = 1_700_000_000.0
+    eid = eng.add_event("[事件]", timestamp=base)
+    eng.add_experience("一条经验", source_event_id=eid, timestamp=base + 100)
+    for i in range(3):
+        eng._write_at(f"[事件] #{i}",
+                      [{"content": f"记忆{i}", "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i)
+    r = eng.recall(query_vector=None, include_recent=True,
+                   recent_n=10, recent_max_tokens=10000)
+    recents = [x for x in r if x.get("hit_kind") == "recent"]
+    assert_true(all(x["memory_type"] == MEMORY_TYPE_NORMAL for x in recents),
+                "经验不应进就近通道")
+    exps = [x for x in r if x.get("hit_kind") == "experience"]
+    assert_true(len(exps) >= 1, "经验仍应通过经验通道全量入集")
+    eng.close()
+
+
+@case("M7", "就近召回：同一条被映射命中时保留映射标记（映射优先）")
+def t_M7_mapping_priority():
+    eng = _new_engine("m7_priority"); eng.clear()
+    base = 1_700_000_000.0
+    # 只有一条记忆，既是最新的、又会被向量命中
+    eng._write_at("[事件] 靶心",
+                  [{"content": "Python 协程 调度", "type": MEMORY_TYPE_NORMAL}],
+                  timestamp=base)
+    qv = _enc("Python 协程")
+    r = eng.recall(query_vector=qv, top_k=1, max_rounds=1,
+                   include_recent=True, recent_n=10, recent_max_tokens=10000)
+    # 这条记忆只能出现一次，且 hit_kind 应为 bullseye（映射优先，不被 recent 覆盖）
+    hits = [x for x in r if x["memory_content"] == "Python 协程 调度"]
+    assert_eq(len(hits), 1, "同一条记忆不应重复出现")
+    assert_true(hits[0]["hit_kind"] in ("bullseye", "radiation"),
+                "映射命中应优先于 recent")
+    eng.close()
+
+
+@case("M7", "就近召回：显式 True 覆盖配置的默认关闭")
+def t_M7_override():
+    eng = _new_engine("m7_override"); eng.clear()
+    base = 1_700_000_000.0
+    for i in range(2):
+        eng._write_at(f"[事件] #{i}",
+                      [{"content": f"记忆{i}", "type": MEMORY_TYPE_NORMAL}],
+                      timestamp=base + i)
+    r = eng.recall(query_vector=None, include_recent=True,
+                   recent_n=1, recent_max_tokens=1000)
+    assert_eq(len([x for x in r if x.get("hit_kind") == "recent"]), 1,
+              "显式 True 应覆盖配置默认关闭")
+    eng.close()
+
+
+@case("M8", "跨会话：经验全局共享，普通记忆按会话隔离")
+def t_M8_cross_session_scope():
+    s1 = _new_engine("m8_s1"); s1.clear()
+    s2 = _new_engine("m8_s2"); s2.clear()
+    base = 1_700_000_000.0
+
+    # s1 写 1 条普通记忆 + 1 条经验
+    eid1, mids1, exp1 = s1._write_at(
+        "[s1事件]", [{"content": "会话1独有普通记忆", "type": MEMORY_TYPE_NORMAL},
+                   {"content": "全局可复用经验", "type": MEMORY_TYPE_EXPERIENCE}],
+        timestamp=base)
+    assert_eq(len(mids1), 1, "s1 普通记忆 1 条")
+    assert_eq(len(exp1), 1, "s1 经验 1 条")
+
+    # s2 只写自己的普通记忆
+    eid2, mids2, exp2 = s2._write_at(
+        "[s2事件]", [{"content": "会话2独有普通记忆", "type": MEMORY_TYPE_NORMAL}],
+        timestamp=base + 10)
+
+    # 1) s2 的 get_experiences 应看到 s1 的经验（跨会话共享）
+    s2_exps = s2.get_experiences()
+    s2_exp_ids = {r["exp_id"] for r in s2_exps}
+    assert_in(exp1[0], s2_exp_ids, "s2 应看到 s1 写入的全局经验")
+
+    # 2) s2 的 recall 经验项也应包含 s1 经验
+    hit_exp_ids = {r["memory_id"] for r in s2.recall(query_vector=None)
+                   if r.get("hit_kind") == "experience"}
+    assert_in(exp1[0], hit_exp_ids, "s2 recall 应含 s1 的全局经验")
+
+    # 3) s2 的普通记忆列表不含 s1 的普通记忆（会话隔离）
+    s2_normal = {r["memory_id"] for r in s2.list_memories(memory_type=0)}
+    assert_not_in(mids1[0], s2_normal, "s2 不应看到 s1 的普通记忆")
+    assert_in(mids2[0], s2_normal, "s2 应看到自己的普通记忆")
+
+    # 4) recall 映射/就近项不含 s1 普通记忆
+    s2_hit_normal = {r["memory_id"] for r in s2.recall(query_vector=None,
+                                                        include_recent=True)
+                     if r.get("hit_kind") in ("bullseye", "radiation", "recent")}
+    assert_not_in(mids1[0], s2_hit_normal, "s2 召回不应命中 s1 的普通记忆")
+
+    s1.close(); s2.close()
+
+
+@case("M8", "跨会话：clear 默认清全局经验，include_global_experience=False 保留")
+def t_M8_clear_scope():
+    s1 = _new_engine("m8_clear1"); s1.clear()
+    s2 = _new_engine("m8_clear2"); s2.clear()
+
+    e1 = s1.add_experience("待保留的共享经验A")
+    s1._write_at("[s1]", [{"content": "s1记忆", "type": MEMORY_TYPE_NORMAL}],
+                 timestamp=1_700_000_000.0)
+
+    # s1 清空但保留全局经验
+    s1.clear(include_global_experience=False)
+    ids_after = {r["exp_id"] for r in s2.get_experiences()}
+    assert_in(e1, ids_after, "clear(False) 后 s2 仍应看到全局经验")
+
+    # s1 普通记忆应被清掉
+    assert_eq(len(s1.list_memories(memory_type=0)), 0, "clear 应清本会话普通记忆")
+
+    # 默认 clear() 清全局经验
+    s1.clear()
+    assert_eq(s2.get_experiences(), [], "默认 clear 应清掉全局经验")
+
+    s1.close(); s2.close()
 
 
 # ==================================================================
