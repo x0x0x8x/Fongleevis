@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Fongleevis 应用图标">
+  <title>Fongleevis app icon</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1c21"/>
+      <stop offset="1" stop-color="#07080a"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#f5a524" stop-opacity=".26"/>
+      <stop offset=".45" stop-color="#c9791a" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#c9791a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leafC" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#8c5a1e"/>
+      <stop offset="1" stop-color="#c99057"/>
+    </linearGradient>
+    <linearGradient id="leafM" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#e0b071"/>
+      <stop offset="1" stop-color="#fff0d6"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <circle cx="256" cy="252" r="214" fill="url(#halo)"/>
+
+  <!-- 冠芽：原始 24 格画布，底部交汇点 (12, 21.4) -->
+  <g transform="translate(43,44) scale(18)">
+    <path d="M12 21.4c-1.9-3.4-2.6-7.9-1.2-13.4 1.5 5.5 1.6 10 .4 13.4Z" fill="url(#leafM)"/>
+    <path d="M12 21.4c-2.7-2.3-4.8-5.7-4.6-11.2 2.4 4.1 4 8.1 4.6 11.2Z" fill="#ffffff"/>
+    <path d="M12 21.4c2.7-2.4 5-5.6 4.8-10.6-2.4 4-4 7.8-4.8 10.6Z" fill="url(#leafC)"/>
+  </g>
+</svg>
