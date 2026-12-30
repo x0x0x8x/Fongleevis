@@ -13,6 +13,8 @@ from .skill_manager import init_skill_manager
 from .session.session import Session, SessionManager
 from .agent_config import (
     ROOT_DIR,
+    get_config,
+    update_config,
 )
 
 
@@ -30,6 +32,25 @@ class LLMGateway:
         sessions_root = ROOT_DIR
         self._session_manager = SessionManager(sessions_root=sessions_root)
         self._stats = {"total_requests": 0, "created_at": datetime.now()}
+
+    # ========== 默认模型 ==========
+    def get_default_model(self) -> Optional[str]:
+        """读取当前默认模型（配置项 agent.defaults.model）"""
+        try:
+            return get_config("agent.defaults.model")
+        except Exception:
+            return None
+
+    def set_default_model(self, model: str) -> bool:
+        """写入默认模型（配置项 agent.defaults.model，持久化到配置文件）"""
+        if not model:
+            raise ValueError("model 不能为空")
+        # update_config 的 _deep_merge 不展开点号键：必须传嵌套字典，否则会写成顶层扁平键、实际不生效
+        result = update_config({"agent": {"defaults": {"model": model}}}, save_to_file=True)
+        failed = (result or {}).get("failed_fields") or []
+        if failed:
+            raise RuntimeError(f"默认模型写入失败: {failed}")
+        return True
 
     # ========== 非流式对话 ==========
     def chat_sync(
@@ -67,8 +88,6 @@ class LLMGateway:
             parsed_message: Optional[Any] = None,
             stop_signal: Optional[Dict[str, Any]] = None,
             queued_items: Optional[List[Dict[str, Any]]] = None,
-            previous_task: str = "",
-            previous_reply: str = "",
     ):
         """
         流式对话，返回生成器，输出 OpenAI SSE 格式。
@@ -82,7 +101,7 @@ class LLMGateway:
         session = self._get_or_create_session(session_id, model, temperature)
         return session.chat_stream(
             message, safe_verify_callback, parsed_message=parsed_message, stop_signal=stop_signal,
-            queued_items=queued_items, previous_task=previous_task, previous_reply=previous_reply,
+            queued_items=queued_items,
         )
 
     # ========== 内部辅助 ==========

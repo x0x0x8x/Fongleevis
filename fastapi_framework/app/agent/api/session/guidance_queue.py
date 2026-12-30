@@ -182,11 +182,7 @@ def _push_standby_item(standby: GuidanceQueue, item: Dict[str, Any], note: str =
     content = str(item.get("content") or "").strip()
     if not content:
         return None
-    item_id = (
-        (item.get("message_id") or item.get("id"))
-        if str(item.get("origin") or "") == "assistant_message"
-        else (item.get("id") or item.get("message_id"))
-    )
+    item_id = item.get("id") or item.get("message_id")
     extra: Dict[str, Any] = {
         "id": item_id or f"gd_{uuid.uuid4().hex[:12]}",
         "created_at": item.get("created_at") or time.time(),
@@ -197,27 +193,11 @@ def _push_standby_item(standby: GuidanceQueue, item: Dict[str, Any], note: str =
             extra[key] = copy.deepcopy(item[key])
     if note:
         extra["note"] = note
-    default_source = "assistant_message" if extra["origin"] == "assistant_message" else GUIDANCE_SOURCE
     return standby.enqueue(
         content,
-        source=item.get("source") or default_source,
+        source=item.get("source") or GUIDANCE_SOURCE,
         extra=extra,
     )
-
-
-def push_interim_to_standby(stop_signal: Any, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """把一条未被节点收取的中途正式消息转入后备队列，等待仲裁选取时再落记忆。"""
-    standby = ensure_standby_queue(stop_signal)
-    if standby is None:
-        return None
-    payload = dict(item)
-    payload.setdefault("origin", "assistant_message")
-    payload.setdefault("source", "assistant_message")
-    payload.setdefault("created_at", time.time())
-    existing_ids = {str(x.get("message_id") or x.get("id")) for x in standby.snapshot()}
-    if str(payload.get("message_id") or payload.get("id")) in existing_ids:
-        return None
-    return _push_standby_item(standby, payload, note=payload.get("note") or "轮末未被节点收取")
 
 
 def move_guidance_to_standby(stop_signal: Any, guidance_id: str,
@@ -342,7 +322,6 @@ __all__ = [
     "move_guidance_to_standby",
     "requeue_adopted_to_standby",
     "drain_guidance_to_standby",
-    "push_interim_to_standby",
     "standby_snapshot",
     "remove_standby_items",
     "clear_standby",

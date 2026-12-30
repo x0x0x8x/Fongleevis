@@ -49,7 +49,7 @@ def _config_guard_block() -> Optional[JSONResponse]:
         return None
     if not state.blocked:
         return None
-    message = "配置与当前运行环境不匹配，已禁止会话操作，请修正配置后重试"
+    message = config_guard.format_block_message(state)
     content: Dict[str, Any] = {
         "success": False,
         "code": "config_env_mismatch",
@@ -90,11 +90,9 @@ class ChatRequest(BaseModel):
     message: Union[str, List[Dict[str, Any]]]
     session_id: str
     model: Optional[str] = None
-    stream: bool = True
+    # 无流式/非流式开关：/agent/chat 恒返回 SSE 事件流，正式回复由终态 done.reply 完整给出
     # 前端持有的排队任务批量提交（本次作为独立新任务）：后端仲裁合并为 1 个任务，其余打回前端继续排队
     queued_items: Optional[List[Dict[str, Any]]] = None
-    previous_task: Optional[str] = ""
-    previous_reply: Optional[str] = ""
 
 
 class GetOrCreateSessionRequest(BaseModel):
@@ -104,10 +102,6 @@ class GetOrCreateSessionRequest(BaseModel):
     tags: Optional[List[str]] = None
     model: Optional[str] = None
     temperature: Optional[float] = None
-
-
-class VerifyPasswordRequest(BaseModel):
-    password: str
 
 
 class UpdateConfigRequest(BaseModel):
@@ -434,15 +428,6 @@ async def list_memories(session_id: str):
         })
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
-
-# ========== 认证 ==========
-@router.post('/verify-password')
-async def verify_password(payload: VerifyPasswordRequest):
-    """验证管理密码"""
-    if payload.password == os.environ.get("AGENT_ADMIN_PASSWORD", "123456"):
-        return JSONResponse({'success': True})
-    raise HTTPException(status_code=401, detail="密码错误")
 
 
 # ========== 配置管理 ==========
@@ -788,17 +773,14 @@ def cancel_guide_task(payload: GuideCancelRequest):
 # ========== 聊天接口 ==========
 @router.post('/chat')
 async def chat(payload: ChatRequest):
-    """聊天接口"""
+    """聊天接口：恒返回 SSE 事件流（仅推送思考/进度/工具等过程事件，正式回复由 done.reply 完整给出）"""
     blocked = _config_guard_block()
     if blocked is not None:
         return blocked
     message = payload.message
     session_id = payload.session_id
     model = payload.model
-    stream = payload.stream
     queued_items = payload.queued_items or []
-    previous_task = payload.previous_task or ""
-    previous_reply = payload.previous_reply or ""
 
     # 校验输入（纯文本/图文内容块/文档附件；文档在后端解析成文本），图文需当前模型开启 image 多模态能力。
     # 这里的 400 属于面向用户的入参/能力/附件格式提示，直接以 JSONResponse 返回 detail/error，
@@ -865,15 +847,6 @@ async def chat(payload: ChatRequest):
                 f"[MOCK] session={session_id[:8]}... kind={mock_kind} steps={len(mock_steps)}",
                 flush=True,
             )
-            if not stream:
-                return JSONResponse({
-                    "success": True,
-                    "content": mock_reply,
-                    "stats": {},
-                    "session_id": session_id,
-                    "mock": True,
-                })
-
             mock_signal: Dict[str, Any] = {}
             ensure_guidance_queue(mock_signal)
             _register_active_turn(session_id, mock_signal)
@@ -900,59 +873,38 @@ async def chat(payload: ChatRequest):
                 }
             )
 
-    if stream:
-        turn_signal: Dict[str, Any] = {}
-        ensure_guidance_queue(turn_signal)
-        _register_active_turn(session_id, turn_signal)
+    turn_signal: Dict[str, Any] = {}
+    ensure_guidance_queue(turn_signal)
+    _register_active_turn(session_id, turn_signal)
 
-        def generate():
-            try:
-                gen = agent.chat_stream(
-                    message=message,
-                    session_id=session_id,
-                    model=model,
-                    safe_verify_callback=safe_verify_callback,
-                    parsed_message=parsed_message,
-                    stop_signal=turn_signal,
-                    queued_items=queued_items,
-                    previous_task=previous_task,
-                    previous_reply=previous_reply,
-                )
-                for chunk in gen:
-                    yield chunk
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
-            finally:
-                _unregister_active_turn(session_id, turn_signal)
-
-        return StreamingResponse(
-            generate(),
-            media_type="text/event-stream",
-            headers={
-                'Cache-Control': 'no-cache',
-                'X-Accel-Buffering': 'no',
-            }
-        )
-    else:
+    def generate():
         try:
-            result = agent.chat_sync(
+            gen = agent.chat_stream(
                 message=message,
                 session_id=session_id,
                 model=model,
-                parsed_message=parsed_message
+                safe_verify_callback=safe_verify_callback,
+                parsed_message=parsed_message,
+                stop_signal=turn_signal,
+                queued_items=queued_items,
             )
-            return JSONResponse({
-                "success": True,
-                "content": result.get('reply', ''),
-                "stats": result.get('stats', {}),
-                "session_id": session_id
-            })
+            for chunk in gen:
+                yield chunk
         except Exception as e:
             import traceback
             traceback.print_exc()
-            raise HTTPException(status_code=500, detail=str(e))
+            yield f"data: {json.dumps({'type': 'error', 'error': str(e)}, ensure_ascii=False)}\n\n"
+        finally:
+            _unregister_active_turn(session_id, turn_signal)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+        }
+    )
 
 
 # ========== 健康检查 ==========

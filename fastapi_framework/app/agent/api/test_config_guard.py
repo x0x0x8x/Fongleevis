@@ -257,6 +257,10 @@ class TestRouteAndCliGuard(unittest.TestCase):
         self.assertEqual(body["code"], "config_env_mismatch")
         self.assertTrue(body["config_guard"]["blocked"])
         self.assertEqual(body["config_guard"]["issues"][0]["code"], "path_drive_missing")
+        # 阻断消息必须带具体配置键、原因与修正建议，不能只给笼统提示
+        self.assertIn("ai_router.logging.persist_path", body["detail"])
+        self.assertIn("盘符 H:\\ 不存在", body["detail"])
+        self.assertIn("换个目录", body["detail"])
 
     def test_route_returns_503_when_blocked(self):
         from app.agent import routes

@@ -211,6 +211,14 @@ pip install -r requirements_windows.txt   # Linux: requirements_linux.txt
 
 ---
 
+## Pluggable Frontend
+
+The backend exposes one unified [`/agent` frontend protocol](FRONTEND_PROTOCOL.md) and supports a frontend hosted on any independent domain via CORS. It covers session management, SSE-based chat (streamed thinking/progress events with the complete reply in `done.reply`), memory visualization, dynamic skills, and human-in-the-loop interaction, with [TypeScript definitions](protocol.d.ts), a dependency-free [offline verification script](protocol_verify.py), a [case catalog](protocol_cases.json) that grades a third-party frontend on required vs. optional capabilities, and an optional [frontend probe](protocol_probe.js) for deeper response-parsing checks.
+
+Enable Bearer authentication with `SFA_AGENT_API_TOKEN`, or restrict cross-origin access with `SFA_CORS_ALLOW_ALL=0`.
+
+---
+
 ## License & Commercial
 
 Fongleevis-agent is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** ([`LICENSE`](LICENSE)).

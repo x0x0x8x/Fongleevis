@@ -311,6 +311,21 @@ def unescape_path(path: str) -> str:
     return ret
 
 
+def _has_unescaped_dot(key: str) -> bool:
+    """判断键名是否含未转义的点号（含则按点号路径写入嵌套字典）。"""
+    i = 0
+    n = len(key)
+    while i < n:
+        ch = key[i]
+        if ch == "\\" and i + 1 < n and key[i + 1] in (".", "\\"):
+            i += 2
+            continue
+        if ch == ".":
+            return True
+        i += 1
+    return False
+
+
 def _split_path(path: str) -> List[str]:
     """
     按点号分割路径，但忽略转义的点号（.）和转义的反斜杠（\\）。
@@ -635,7 +650,11 @@ def _collect_delete_paths(updates: dict, prefix: str = "") -> List[str]:
     """收集更新字典中值为 None 的删除路径（点号分隔，自动转义）"""
     paths = []
     for key, value in updates.items():
-        escaped_key = escape_path(key)
+        # 顶层键含未转义点号视为点号路径，不再把点号转义成字面键
+        if not prefix and isinstance(key, str) and _has_unescaped_dot(key):
+            escaped_key = key
+        else:
+            escaped_key = escape_path(key)
         path = f"{prefix}.{escaped_key}" if prefix else escaped_key
         if value is None:
             paths.append(path)
@@ -684,10 +703,20 @@ def update_config(updates: Dict[str, Any], save_to_file: bool = True) -> Dict[st
         else:
             failed_fields.append(f"{path}: {err}")
 
-    # 非 None 值的普通更新：保持原有 _deep_merge 递归合并逻辑
+    # 非 None 值的普通更新：顶层键含未转义点号（如 "agent.defaults.model"）按
+    # 点号路径写入嵌套；其余沿用 _deep_merge 递归合并（支持嵌套字典）。
     merge_updates = _strip_none(updates)
     if merge_updates:
-        _deep_merge(_FULL_CONFIG, merge_updates)
+        nested_updates = {}
+        for key, value in merge_updates.items():
+            if isinstance(key, str) and _has_unescaped_dot(key):
+                ok, err = _set_nested_value(_FULL_CONFIG, key, value)
+                if not ok:
+                    failed_fields.append(f"{key}: {err}")
+            else:
+                nested_updates[key] = value
+        if nested_updates:
+            _deep_merge(_FULL_CONFIG, nested_updates)
 
     if save_to_file and updated_fields:
         _save_full_config()

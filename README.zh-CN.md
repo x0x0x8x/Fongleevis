@@ -212,6 +212,12 @@ pip install -r requirements_windows.txt   # Linux 使用 requirements_linux.txt
 
 ---
 
+## 前端可插拔
+
+后端通过统一的 [`/agent` 前端协议](FRONTEND_PROTOCOL.md) 对外提供服务，支持任意独立域名前端跨域对接。协议覆盖会话管理、流式对话、记忆可视化、动态技能与人在环交互，并附带 [TypeScript 类型定义](protocol.d.ts)、零依赖的[纯离线验证脚本](protocol_verify.py)、[能力验收 case 清单](protocol_cases.json)（按必须/补充功能分级判定第三方前端是否可用）与可选的[前端对接探针](protocol_probe.js)，方便独立替换前端并验收对接结果。
+
+可通过 `SFA_AGENT_API_TOKEN` 开启 Bearer 鉴权，通过 `SFA_CORS_ALLOW_ALL=0` 收回跨域放行。
+
 ## 许可证
 
 本项目采用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）开源许可。

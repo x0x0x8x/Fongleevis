@@ -30,7 +30,6 @@ from .guidance_queue import (
     move_guidance_to_standby,
     requeue_adopted_to_standby,
     drain_guidance_to_standby,
-    push_interim_to_standby,
     ensure_guidance_queue,
     ensure_standby_queue,
     clear_standby,
@@ -39,7 +38,6 @@ from .interim_messages import (
     THINKING_EVENT,
     gen_interim_id,
     make_interim_extra,
-    get_pending_interims,
     get_task_id,
     MSG_DELIVERABLE,
     MSG_GUIDANCE_ACK,
@@ -775,7 +773,7 @@ TOOL_SCHEMAS = {
             "description": (
                 "把当前已经完成、可独立取用的阶段性成果作为正式回复先发给用户查阅，说明任务仍在执行中。"
                 "仅用于确实已产出的部分内容（不是草稿或计划），不要重复发送已发过的内容；"
-                "调用后当前任务继续执行，不结束本轮。该消息由系统在经节点收取或后备队列仲裁选中后才写入记忆。"
+                "调用后当前任务继续执行，不结束本轮。该消息仅作临时展示，不写入记忆、也不进入排队队列；正式交付仍以本轮最终回复为准。"
             ),
             "parameters": {
                 "type": "object",
@@ -2810,19 +2808,14 @@ class GoalDrivenExecutor:
             # - 本轮未被任何节点采纳的残留指导 → 转入后备队列（当前任务结束后由 Master 仲裁执行）；
             # - 若本轮被用户中断 → 后备队列一并停止（清空），并在回复中说明剩余未做内容与取消的排队消息。
             interrupted = self._is_interrupted_history(result) or self._is_interrupt_requested(stop_signal)
-            pending_store = get_pending_interims(stop_signal)
-            pending_items = pending_store.clear() if pending_store else []
             if interrupted:
                 drain_guidance_to_standby(stop_signal, note="轮次结束时未被采纳")
                 canceled = clear_standby(stop_signal)
-                # 中断时未裁决的阶段消息一并停止，不进后备队列、不落记忆
                 self._append_standby_canceled_notice(result, canceled)
             else:
                 moved_standby = drain_guidance_to_standby(stop_signal, note="轮次结束时未被采纳")
                 # 进入后备队列的用户指导：前端从「等待判定」切换为「待发送（可撤销）」，不插独立气泡
                 for it in moved_standby:
-                    if str(it.get("origin") or "guidance") == "assistant_message":
-                        continue
                     gid = it.get("id")
                     if gid:
                         preview = re.sub(r"\s+", " ", str(it.get("content") or ""))[:60]
@@ -2832,8 +2825,6 @@ class GoalDrivenExecutor:
                             MSG_GUIDANCE_QUEUED, stop_signal, status=STATUS_DONE,
                             guidance_id=gid,
                         )
-                for it in pending_items:
-                    push_interim_to_standby(stop_signal, it)
 
             # 顶层复核闭环检查：若已采纳变更始终未经过规划层复核，显式留痕便于排查
             residual_reviews = getattr(self, "_top_review_pending", None) or []
@@ -3069,7 +3060,6 @@ class GoalDrivenExecutor:
     GUIDANCE_ESCALATE_PARAM = "escalate_to_planner"
     TOP_REVIEW_NOTE_PARAM = "top_review_note"
     TOP_REQUEUE_PARAM = "requeue_guidance"
-    INTERIM_ACCEPT_PARAM = "accept_interim_ids"
 
     _GUIDANCE_REPLY_TOOL_SCHEMA = {
         "type": "function",
@@ -4390,15 +4380,14 @@ class GoalDrivenExecutor:
             persist=True,
         )
 
-    # ── 中途正式消息（阶段产物）：发出 → 待裁决 → 被收取时才落记忆 ──
+    # ── 中途正式消息（阶段产物）：仅临时展示，不落记忆、不进队列 ──
     def _handle_emit_deliverable(self, args: Dict[str, Any], stop_signal: Any,
                                  stream_callback: Any) -> None:
-        """emit_deliverable 工具：发阶段正式回复并放入待裁决缓冲，暂不落记忆。"""
+        """emit_deliverable 工具：发阶段正式回复（临时展示），不落记忆、不进后备队列。"""
         content = str(args.get("content") or "").strip()
         if not content:
             return
         note = str(args.get("note") or "").strip() or "其余部分仍在执行中"
-        store = get_pending_interims(stop_signal)
         att_refs: List[Dict[str, Any]] = []
         try:
             from ..memory_manager_src import memory_bridge
@@ -4411,124 +4400,10 @@ class GoalDrivenExecutor:
             stream_callback, content, MSG_DELIVERABLE, stop_signal,
             status=STATUS_RUNNING, note=note, attachments=att_refs or None,
         )
-        if store is not None and extra:
-            item = {
-                "message_id": extra["message_id"],
-                "msg_kind": MSG_DELIVERABLE,
-                "content": content,
-                "note": note,
-                "created_at": extra["created_at"],
-                "origin": "assistant_message",
-                "task_id": extra.get("task_id"),
-                "attachments": att_refs,
-            }
-            store.add(item)
         self.logger.info(
-            msg=f"[中途消息] 发出阶段正式回复（待裁决）: id={extra.get('message_id') if extra else ''}",
+            msg=f"[中途消息] 发出阶段正式回复（临时展示）: id={extra.get('message_id') if extra else ''}",
             persist=True,
         )
-
-    def _build_interim_prompt_block(self, items: List[Dict[str, Any]]) -> str:
-        lines = [
-            "【待裁决的中途正式消息（本轮已发给用户，尚未写入记忆）】",
-            "以下是任务执行过程中已提前发给用户的阶段正式消息。请结合当前任务判断哪些应被"
-            "收取进当前任务（成为该任务的正式阶段产物并写入记忆）：",
-        ]
-        for it in items:
-            content = re.sub(r"\s+", " ", str(it.get("content") or ""))[:500]
-            lines.append(f"- [{it.get('message_id')}] {content}")
-        lines.append(
-            "若某条属于当前任务的已完成交付，请在本次工具调用参数 accept_interim_ids 中列出其 ID"
-            "（系统将在收取时写入记忆并挂在本次任务号下）；与当前任务无关的不要列入，"
-            "它们将留待轮末进入后备队列仲裁。"
-        )
-        return "\n".join(lines)
-
-    def _attach_interim_tool_param(self, tools: Optional[list]) -> Optional[list]:
-        """存在待裁决中途消息时，动态给工具 schema 增加 accept_interim_ids 参数。"""
-        if not tools:
-            return tools
-        variant = []
-        for tool in tools:
-            try:
-                t = copy.deepcopy(tool)
-                fn = t.get("function") if isinstance(t, dict) else None
-                if isinstance(fn, dict):
-                    params = fn.get("parameters")
-                    if not isinstance(params, dict):
-                        params = {"type": "object", "properties": {}}
-                        fn["parameters"] = params
-                    props = params.get("properties")
-                    if not isinstance(props, dict):
-                        props = {}
-                        params["properties"] = props
-                    props[self.INTERIM_ACCEPT_PARAM] = {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "仅当本次请求附带【待裁决的中途正式消息】时填写："
-                            "决定收取进当前任务的消息 ID 列表；不收取的省略。"
-                        ),
-                    }
-                variant.append(t)
-            except Exception:
-                variant.append(tool)
-        return variant
-
-    def _attach_interim_context(self, stop_signal: Any, request_msgs: list,
-                                request_tools: Optional[list]):
-        store = get_pending_interims(stop_signal)
-        items = store.snapshot() if store else []
-        if not items:
-            return request_msgs, request_tools
-        block = self._build_interim_prompt_block(items)
-        return (list(request_msgs) + [{"role": "user", "content": block}],
-                self._attach_interim_tool_param(request_tools))
-
-    def _extract_interim_ids(self, args: Any) -> List[str]:
-        if not isinstance(args, dict):
-            return []
-        raw = args.pop(self.INTERIM_ACCEPT_PARAM, None)
-        if isinstance(raw, str):
-            raw = [raw]
-        if not isinstance(raw, list):
-            return []
-        return [str(x).strip() for x in raw if str(x or "").strip()]
-
-    def _apply_interim_decision(self, stop_signal: Any, args: Any) -> List[Dict[str, Any]]:
-        """节点明确收取待裁决中途消息 → 此时才落记忆（挂当前任务号）。"""
-        ids = self._extract_interim_ids(args)
-        store = get_pending_interims(stop_signal)
-        if store is None or not ids:
-            return []
-        removed = store.remove(ids)
-        for it in removed:
-            content = str(it.get("content") or "").strip()
-            if not content:
-                continue
-            material = (
-                f"[中途正式回复/{it.get('msg_kind', '')}] {content}"
-                + (f"\n[说明] {it.get('note')}" if it.get("note") else "")
-            )
-            res = self._ai_write("assistant_message", material,
-                                 attachments=it.get("attachments") or None)
-            att_ids = [a.get("attachment_id") for a in (it.get("attachments") or [])
-                       if isinstance(a, dict) and a.get("attachment_id") is not None]
-            if att_ids and res is not None:
-                try:
-                    from ..memory_manager_src import memory_bridge
-                    eid = res.get("event_id") if isinstance(res, dict) else (
-                        res[0] if isinstance(res, (tuple, list)) and res else None
-                    )
-                    if eid is not None:
-                        memory_bridge.bind_attachments_to_event(self.session_id, eid, att_ids)
-                except Exception:
-                    pass
-            self.logger.info(
-                msg=f"[中途消息] 节点收取并落记忆: id={it.get('message_id')}",
-                persist=True,
-            )
-        return removed
 
     # ── 后台媒体索要（request_media 编排内置工具） ──
     def _media_allowed_roots(self) -> Optional[List[Any]]:
@@ -5718,11 +5593,7 @@ class GoalDrivenExecutor:
                 if self._is_interrupt_requested(stop_signal):
                     return make_interrupt_exit("before_llm")
 
-                # ---- 3.5 中途阶段正式消息上下文（指导已由前置路由单独处理） ----
-                request_msgs, request_tools = self._attach_interim_context(
-                    stop_signal, msgs, tool_schemas
-                )
-
+                request_msgs, request_tools = msgs, tool_schemas
                 # ---- 4. LLM 工具调用（优先消费并行排队项） ----
                 try:
                     if self._pending_tool_calls:
@@ -5757,8 +5628,6 @@ class GoalDrivenExecutor:
                     continue
 
                 assert args is not None, "args is None"
-
-                self._apply_interim_decision(stop_signal, args)
 
                 try:
                     args = self._normalize_tool_args(tool_name=name, args=args)
@@ -6430,10 +6299,7 @@ class GoalDrivenExecutor:
                 if stream_callback:
                     stream_callback("tree", tree_state, None)
 
-                request_msgs, request_tools = self._attach_interim_context(
-                    stop_signal, msgs, tools
-                )
-
+                request_msgs, request_tools = msgs, tools
                 # 决策调用
                 name, args, err_msg = self._request_first_tool_call(
                     messages=request_msgs,
@@ -6463,7 +6329,6 @@ class GoalDrivenExecutor:
                     continue
 
                 assert name is not None and args is not None, "name and args cannot be None"
-                self._apply_interim_decision(stop_signal, args)
                 # 复核阶段（计划已执行完、强制规划层处理待复核变更）：只有实际做出重编排/宣告失败
                 # 的决策才算完成复核；其他工具调用不执行也不消费 pending，避免绕过复核直接验收。
                 if review_phase and name not in ("replan_task", "work_fail", "emit_deliverable"):
@@ -7089,10 +6954,6 @@ class GoalDrivenExecutor:
             if top_review_block:
                 request_msgs = list(request_msgs) + [{"role": "user", "content": top_review_block}]
                 request_tools = self._attach_top_review_param(request_tools)
-            request_msgs, request_tools = self._attach_interim_context(
-                stop_signal, request_msgs, request_tools
-            )
-
             name, args, err_msg = self._request_first_tool_call(
                 messages=request_msgs,
                 tools=request_tools,
@@ -7121,7 +6982,6 @@ class GoalDrivenExecutor:
                 continue
             assert name is not None
             assert args is not None
-            self._apply_interim_decision(stop_signal, args)
             self._consume_top_review(args, my_guidance_path, name, stop_signal=stop_signal, stream_callback=stream_callback)
             args = self._normalize_tool_args(tool_name=name, args=args)
             # AI 记忆：master 首笔回复已返回，写入本轮用户提问（整轮只写一次），

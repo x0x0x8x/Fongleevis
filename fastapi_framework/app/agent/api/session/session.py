@@ -25,8 +25,6 @@ from .guidance_queue import (
 )
 from .queue_arbiter import arbitrate_standby_queue
 from .interim_messages import (
-    ensure_pending_interims,
-    get_pending_interims,
     set_task_id,
     get_task_id,
     gen_interim_id,
@@ -294,42 +292,10 @@ class Session:
         set_task_id(signal, tid)
         return tid
 
-    def _commit_standby_interims(self, signal: Dict[str, Any],
-                                 items: List[Dict[str, Any]],
-                                 task_id: Optional[int]) -> None:
-        """后备队列仲裁选中的阶段正式回复：此刻才落记忆，挂收取它的任务号。"""
-        try:
-            from ..memory_manager_src import memory_bridge
-        except Exception:
-            return
-        for it in items or []:
-            content = str(it.get("content") or "").strip()
-            if not content:
-                continue
-            material = (
-                f"[中途正式回复/{it.get('msg_kind', '')}] {content}"
-                + (f"\n[说明] {it.get('note')}" if it.get("note") else "")
-            )
-            res = memory_bridge.write_memory(
-                self.session_id, "assistant_message", material,
-                attachments=it.get("attachments") or None,
-                task_id=task_id,
-            )
-            att_ids = [a.get("attachment_id") for a in (it.get("attachments") or [])
-                       if isinstance(a, dict) and a.get("attachment_id") is not None]
-            if att_ids and res is not None:
-                eid = res.get("event_id") if isinstance(res, dict) else (
-                    res[0] if isinstance(res, (tuple, list)) and res else None
-                )
-                if eid is not None:
-                    memory_bridge.bind_attachments_to_event(self.session_id, eid, att_ids)
-
     def chat_stream(self, message, safe_verify_callback=None, parsed_message: Optional[ParsedAgentMessage] = None,
                     stop_signal: Optional[Dict[str, Any]] = None,
                     allow_any_local_media: bool = False,
-                    queued_items: Optional[List[Dict[str, Any]]] = None,
-                    previous_task: str = "",
-                    previous_reply: str = ""):
+                    queued_items: Optional[List[Dict[str, Any]]] = None):
         """流式对话（message 支持纯文本 str、图文内容块或文档附件数组）
 
         stop_signal: 由路由层登记的活动任务控制字典；用户通过 /agent/interrupt 写入
@@ -386,8 +352,6 @@ class Session:
             arb = arbitrate_standby_queue(
                 norm_queued,
                 model=self.model,
-                previous_task=previous_task,
-                previous_reply=previous_reply,
                 temperature=self.temperature,
                 top_p=self.top_p,
                 max_tokens=self.max_tokens,
@@ -437,7 +401,6 @@ class Session:
         while True:
             # 每个顶层 Master 大任务分配一个会话内持久自增短号（子任务不编号）；
             # 后备队列仲裁后的下一轮会再次进入本循环，自动拿到下一个任务号。
-            ensure_pending_interims(signal)
 
             # 🔥 每次调用时从 get_config 获取最新配置
             GoalDrivenExecutor = _get_goal_driven_executor()

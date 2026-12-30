@@ -402,12 +402,24 @@ def format_report(state: ConfigGuardState) -> str:
     return "\n".join(lines)
 
 
+def format_user_issues(issues: Iterable[ConfigIssue], limit: int = 5) -> str:
+    """把问题列表渲染成面向用户的具体说明：`键：问题（建议：修正方式）`。"""
+    items = list(issues)
+    parts: List[str] = []
+    for issue in items[:limit]:
+        seg = f"{issue.key}：{issue.message}"
+        if issue.hint:
+            seg += f"（建议：{issue.hint}）"
+        parts.append(seg)
+    if len(items) > limit:
+        parts.append(f"…另有 {len(items) - limit} 项")
+    return "；".join(parts)
+
+
 def format_block_message(state: ConfigGuardState) -> str:
-    """一行式阻断原因（CLI / 日志用）。"""
-    brief = "；".join(f"{i.key}: {i.message}" for i in state.errors[:3])
-    if len(state.errors) > 3:
-        brief += f" 等 {len(state.errors)} 项"
-    return f"配置与当前环境不匹配，已禁止会话操作：{brief}"
+    """一行式阻断原因（含具体出错的配置键与修正建议；CLI / HTTP 503 用）。"""
+    brief = format_user_issues(state.errors, limit=5)
+    return f"配置校验未通过（{len(state.errors)} 项错误），已禁止会话操作：{brief}"
 
 
 def _signature(state: ConfigGuardState) -> Tuple:

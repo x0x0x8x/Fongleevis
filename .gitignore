@@ -36,3 +36,11 @@ debug_logs/
 *.db-wal
 *.docpkg
 .fileio_snapshots/
+
+# 前端截图与构建中间产物（本地验收用，不入库）
+frontend/shots/
+frontend/_check.js
+
+# 本地配置备份
+*.bak-*
+*.bak

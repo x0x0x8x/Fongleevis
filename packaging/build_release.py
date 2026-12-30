@@ -31,6 +31,7 @@ APP_NAME = "FongleevisHarness"
 BASE_HIDDEN_IMPORTS = [
     "app.agent",
     "app.agent.routes",
+    "app.agent.api.protocol",
     # uvicorn 运行时按字符串动态加载的子模块
     "uvicorn.logging",
     "uvicorn.loops.auto",

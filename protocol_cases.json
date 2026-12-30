@@ -1,0 +1,132 @@
+{
+  "description": "Fongleevis 插拔前端能力验收 case 清单（fongleevis-agent/1.0）。可复制修改后用 protocol_verify.py --cases <path> 加载。",
+  "tiers": {
+    "required": "必须功能：任一缺失即判 FAIL，前端不具备基本可用性",
+    "optional": "补充功能：缺失只判 PASS WITH WARNINGS，前端仍可用"
+  },
+  "cases": [
+    {
+      "id": "R01",
+      "name": "会话建立与恢复",
+      "tier": "required",
+      "hint": "打开前端并建立/恢复一个会话（POST /agent/sessions/get-or-create 或 POST /agent/sessions）",
+      "expect": { "any": ["POST /agent/sessions/get-or-create", "POST /agent/sessions"] }
+    },
+    {
+      "id": "R02",
+      "name": "会话列表或详情读取",
+      "tier": "required",
+      "hint": "刷新会话列表或打开某个会话详情",
+      "expect": { "any": ["GET /agent/sessions", "GET /agent/sessions/{session_id}", "GET /agent/sessions/by-name/{name}"] }
+    },
+    {
+      "id": "R03",
+      "name": "发起对话",
+      "tier": "required",
+      "hint": "在输入框发送一条普通消息（POST /agent/chat，带 session_id 与 message）",
+      "expect": { "any": ["POST /agent/chat"], "body_contains": ["\"message\"", "\"session_id\""] }
+    },
+    {
+      "id": "R04",
+      "name": "对话 SSE 事件流与终态消费",
+      "tier": "required",
+      "hint": "发送消息后保持连接，按 SSE 逐帧消费事件并完整接收到 done/error 终态（不要提前断开；最终回复取 done.reply）",
+      "expect": { "any": ["POST /agent/chat"], "sse_terminal": true }
+    },
+    {
+      "id": "O01",
+      "name": "中途打断",
+      "tier": "optional",
+      "hint": "任务运行中点击停止（POST /agent/interrupt）",
+      "expect": { "any": ["POST /agent/interrupt"] }
+    },
+    {
+      "id": "O02",
+      "name": "中途指导与撤销",
+      "tier": "optional",
+      "hint": "任务运行中追加指导或撤销指导（POST /agent/guide 或 /agent/guide/cancel）",
+      "expect": { "any": ["POST /agent/guide", "POST /agent/guide/cancel"] }
+    },
+    {
+      "id": "O03",
+      "name": "人在环安全确认",
+      "tier": "optional",
+      "hint": "测试指令 __verify__ 触发 safe_verify 后，在前端确认并回传（POST /agent/verify）",
+      "expect": { "any": ["POST /agent/verify"] }
+    },
+    {
+      "id": "O04",
+      "name": "任务树结构展示",
+      "tier": "optional",
+      "hint": "在输入框输入 / 确认指令提示含 /mock 与 /mock-tree，再发送 /mock-tree，前端转发并解析 tree 事件；回放为深度 5、非对称分支的 14 节点树，需确认第 5 层缩进/连线与祖先链展示正常，并确认过程中 2 条 deliverable 阶段产物常显且不替代 done.reply",
+      "expect": { "any": ["POST /agent/chat"], "body_contains": ["/mock-tree"] }
+    },
+    {
+      "id": "O05",
+      "name": "记忆时间线与空间浏览",
+      "tier": "optional",
+      "hint": "打开记忆图谱/时间线页面（GET /agent/memory/timeline 或 /agent/memory/spaces）",
+      "expect": { "any": ["GET /agent/memory/timeline", "GET /agent/memory/spaces"] }
+    },
+    {
+      "id": "O06",
+      "name": "会话记忆查看与删除",
+      "tier": "optional",
+      "hint": "查看或删除单会话记忆（GET /agent/sessions/{session_id}/memories 或 DELETE 记忆端点）",
+      "expect": { "any": [
+        "GET /agent/sessions/{session_id}/memories",
+        "DELETE /agent/sessions/{session_id}/memories",
+        "DELETE /agent/sessions/{session_id}/memories/{memory_id}"
+      ] }
+    },
+    {
+      "id": "O07",
+      "name": "动态技能装卸",
+      "tier": "optional",
+      "hint": "打开技能面板，加载或注销动态技能（/agent/skills）",
+      "expect": { "any": ["GET /agent/skills", "POST /agent/skills", "DELETE /agent/skills/{name}"] }
+    },
+    {
+      "id": "O08",
+      "name": "配置查看与修改",
+      "tier": "optional",
+      "hint": "打开设置页读取或修改配置（/agent/config 或 default-model）",
+      "expect": { "any": [
+        "GET /agent/config", "PUT /agent/config",
+        "GET /agent/config/default-model", "PUT /agent/config/default-model"
+      ] }
+    },
+    {
+      "id": "O09",
+      "name": "附件与记忆库导入导出",
+      "tier": "optional",
+      "hint": "取附件或导出/导入记忆库（/agent/memory/attachment/*、db/export、db/import）",
+      "expect": { "any": [
+        "GET /agent/memory/attachment/{attachment_id}",
+        "GET /agent/memory/db/export",
+        "POST /agent/memory/db/import"
+      ] }
+    },
+    {
+      "id": "O10",
+      "name": "排队任务批量提交",
+      "tier": "optional",
+      "hint": "把本地排队消息通过 queued_items 提交给 /agent/chat 仲裁",
+      "expect": { "any": ["POST /agent/chat"], "body_contains": ["\"queued_items\""] }
+    },
+    {
+      "id": "O11",
+      "name": "记忆条目编辑与选择性删除",
+      "tier": "optional",
+      "hint": "在记忆图谱中编辑或按 ID 删除记忆（POST /agent/memory/update 或 /delete）",
+      "expect": { "any": ["POST /agent/memory/update", "POST /agent/memory/delete"] }
+    },
+    {
+      "id": "O12",
+      "name": "/ 指令提示与 /mock 完整事件流自检",
+      "tier": "optional",
+      "hint": "在输入框输入 / 确认提示含 /mock、/mock-tree，再发送 /mock 并完整消费 SSE 终态（单任务流全场景压力回放约 80 帧，覆盖 thinking（含 assistant_message 的 deliverable/chitchat/guidance_queued）/content/tool_progress/usage/queued_plan/final/done，不发射 tree——右侧不应出现任务树节点）",
+      "expect": { "any": ["POST /agent/chat"], "body_contains": ["\"/mock\""], "sse_terminal": true }
+    }
+  ]
+}

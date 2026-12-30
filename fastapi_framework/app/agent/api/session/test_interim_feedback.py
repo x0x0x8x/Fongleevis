@@ -22,12 +22,12 @@ from app.agent.api.session import goal_orchestrator as goal_mod
 from app.agent.api.session.goal_orchestrator import GoalDrivenExecutor
 from app.agent.api.session.guidance_queue import (
     ensure_guidance_queue, ensure_standby_queue, enqueue_guidance,
-    push_interim_to_standby, standby_snapshot, move_guidance_to_standby,
+    standby_snapshot, move_guidance_to_standby,
     drain_guidance_to_standby,
 )
 from app.agent.api.session.interim_messages import (
-    PendingInterimStore, make_interim_extra, gen_interim_id,
-    ensure_pending_interims, get_task_id, set_task_id,
+    make_interim_extra, gen_interim_id,
+    get_task_id, set_task_id,
     MSG_DELIVERABLE, MSG_CHITCHAT, STATUS_RUNNING, STATUS_DONE,
 )
 from app.agent.api.session import queue_arbiter
@@ -143,18 +143,13 @@ class TaskIdTests(unittest.TestCase):
 
 
 class InterimProtocolTests(unittest.TestCase):
-    def test_store_and_extra(self):
-        store = PendingInterimStore()
+    def test_interim_extra(self):
         mid = gen_interim_id()
         extra = make_interim_extra(mid, MSG_DELIVERABLE, status=STATUS_RUNNING, task_id=2, note="仍在执行")
         self.assertEqual(extra["kind"], "assistant_message")
         self.assertEqual(extra["message_id"], mid)
         self.assertEqual(extra["task_id"], 2)
         self.assertEqual(extra["status"], STATUS_RUNNING)
-        store.add({"message_id": mid, "content": "阶段1"})
-        self.assertEqual(len(store.snapshot()), 1)
-        self.assertEqual(len(store.remove([mid])), 1)
-        self.assertEqual(len(store.snapshot()), 0)
 
     def test_guidance_ack_and_chitchat_off_task(self):
         ex = make_executor()
@@ -188,17 +183,17 @@ class InterimProtocolTests(unittest.TestCase):
         self.assertEqual(len(standby_snapshot(stop)), 1)
         self.assertEqual(events[2][2]["msg_kind"], "guidance_queued")
 
-    def test_emit_deliverable_and_node_accept_commits_memory(self):
+    def test_emit_deliverable_is_transient(self):
         ex = make_executor()
         events = []
         cb = lambda typ, data, percent=None, extra=None: events.append((typ, data, extra))
         stop = {}
         set_task_id(stop, 5)
-        ensure_pending_interims(stop)
+        ensure_guidance_queue(stop)
+        written = []
         ex._ai_write = lambda source, material, attachments=None, task_id=None: (
             written.append((source, material, task_id)) or {"event_id": 100}
         )
-        written = []
         ex._handle_emit_deliverable(
             {"content": "第一部分已完成", "note": "其余仍在执行"}, stop, cb
         )
@@ -206,79 +201,52 @@ class InterimProtocolTests(unittest.TestCase):
         self.assertEqual(events[0][0], "thinking")
         self.assertEqual(events[0][2]["kind"], "assistant_message")
         self.assertEqual(events[0][2]["task_id"], 5)
-        self.assertEqual(len(written), 0)  # 发出时绝不落记忆
-        self.assertEqual(len(ensure_pending_interims(stop).snapshot()), 1)
-
-        mid = events[0][2]["message_id"]
-        ex._apply_interim_decision(stop, {"accept_interim_ids": [mid]})
-        self.assertEqual(len(written), 1)
-        self.assertIn("第一部分已完成", written[0][1])
-        self.assertEqual(ensure_pending_interims(stop).snapshot(), [])
-
-    def test_interim_prompt_and_schema_variant(self):
-        ex = make_executor()
-        block = ex._build_interim_prompt_block([
-            {"message_id": "am_1", "content": "阶段A"}
-        ])
-        self.assertIn("am_1", block)
-        self.assertIn("accept_interim_ids", block)
-        tools = [{"type": "function", "function": {"name": "x", "parameters": {"type": "object", "properties": {}}}}]
-        variant = ex._attach_interim_tool_param(tools)
-        self.assertIn("accept_interim_ids", variant[0]["function"]["parameters"]["properties"])
+        self.assertEqual(written, [])  # 临时展示，绝不落记忆
+        self.assertEqual(standby_snapshot(stop), [])  # 不进后备队列
 
 
 class StandbyArbitrationTests(unittest.TestCase):
-    def test_mixed_queue_arbitration(self):
+    def test_guidance_queue_arbitration(self):
+        stop = {}
+        ensure_standby_queue(stop)
+        g1 = enqueue_guidance(stop, "先写大纲")["id"]
+        g2 = enqueue_guidance(stop, "再做另一版本")["id"]
+        move_guidance_to_standby(stop, g1)
+        move_guidance_to_standby(stop, g2)
+        items = standby_snapshot(stop)
+        self.assertEqual([it["id"] for it in items], [g1, g2])
+        resp = _make_tool_resp("queue_arbitrate", {
+            "selected_ids": [g1], "merged_instruction": "先写大纲", "reason": "ok",
+        })
+        with mock.patch.object(queue_arbiter, "chat_completions", return_value=resp) as m_llm:
+            arb = queue_arbiter.arbitrate_standby_queue(items, model="m")
+        prompt = m_llm.call_args.kwargs["messages"][-1]["content"]
+        self.assertNotIn("上一项已完成任务", prompt)
+        self.assertEqual(arb["selected_ids"], [g1])
+        self.assertEqual(arb["merged_instruction"], "先写大纲")
+        self.assertFalse(arb["fallback"])
+
+    def test_single_guidance_direct(self):
         stop = {}
         ensure_standby_queue(stop)
         gid = enqueue_guidance(stop, "查天气")["id"]
         move_guidance_to_standby(stop, gid)
-        push_interim_to_standby(stop, {
-            "message_id": "am_1", "content": "已完成章节一",
-            "msg_kind": MSG_DELIVERABLE, "created_at": 100.1,
-            "origin": "assistant_message",
-        })
-        items = standby_snapshot(stop)
-        self.assertEqual(len(items), 2)
-        self.assertEqual(items[0]["id"], "am_1")
-        resp = _make_tool_resp("queue_arbitrate", {
-            "selected_ids": [gid, "am_1"],
-            "merged_instruction": "查天气",
-            "reason": "一并处理",
-        })
-        with mock.patch.object(queue_arbiter, "chat_completions", return_value=resp):
-            arb = queue_arbiter.arbitrate_standby_queue(
-                items, model="m", previous_task="写报告", previous_reply="已完成"
-            )
-        self.assertEqual(set(arb["selected_ids"]), {gid, "am_1"})
-        self.assertEqual(arb["merged_instruction"], "查天气")  # 阶段回复不并入任务指令
-        self.assertFalse(arb["fallback"])
-
-    def test_interim_only_single_item_merged_empty(self):
-        stop = {}
-        ensure_standby_queue(stop)
-        push_interim_to_standby(stop, {
-            "message_id": "am_2", "content": "已完成章节二",
-            "msg_kind": MSG_DELIVERABLE, "created_at": 100.2,
-        })
         arb = queue_arbiter.arbitrate_standby_queue(standby_snapshot(stop), model="m")
-        self.assertEqual(arb["selected_ids"], ["am_2"])
-        self.assertEqual(arb["merged_instruction"], "")
+        self.assertEqual(arb["selected_ids"], [gid])
+        self.assertEqual(arb["merged_instruction"], "查天气")
 
-    def test_fallback_for_interim_head_does_not_force_select(self):
+    def test_fallback_selects_head(self):
         stop = {}
         ensure_standby_queue(stop)
-        push_interim_to_standby(stop, {
-            "message_id": "am_3", "content": "阶段三", "created_at": 100.3,
-        })
-        gid = enqueue_guidance(stop, "新任务")["id"]
-        move_guidance_to_standby(stop, gid)
-        items = standby_snapshot(stop)
+        g1 = enqueue_guidance(stop, "任务一")["id"]
+        g2 = enqueue_guidance(stop, "任务二")["id"]
+        move_guidance_to_standby(stop, g1)
+        move_guidance_to_standby(stop, g2)
         with mock.patch.object(queue_arbiter, "chat_completions", return_value={}):
-            arb = queue_arbiter.arbitrate_standby_queue(items, model="m")
+            arb = queue_arbiter.arbitrate_standby_queue(standby_snapshot(stop), model="m")
         self.assertTrue(arb["fallback"])
-        self.assertIn("am_3", arb["selected_ids"])
-        self.assertEqual(arb["merged_instruction"], "新任务")
+        self.assertEqual(arb["selected_ids"], [g1])
+        self.assertEqual(arb["merged_instruction"], "任务一")
 
 
 if __name__ == "__main__":

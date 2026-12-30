@@ -1100,13 +1100,11 @@ class FrontendQueuedBatchTest(unittest.TestCase):
             events = self._parse_events(s.chat_stream(
                 message="先写大纲",
                 queued_items=queued,
-                previous_task="旧任务",
-                previous_reply="旧回复",
             ))
 
         m_arb.assert_called_once()
-        self.assertEqual(m_arb.call_args.kwargs.get("previous_task"), "旧任务")
-        self.assertEqual(m_arb.call_args.kwargs.get("previous_reply"), "旧回复")
+        self.assertNotIn("previous_task", m_arb.call_args.kwargs)
+        self.assertNotIn("previous_reply", m_arb.call_args.kwargs)
         # 只执行 1 个任务（本轮合并后的任务），不在同一条 SSE 流里续跑剩余排队项
         self.assertEqual(state["calls"], 1)
         self.assertEqual(state["messages"], ["先写大纲"])

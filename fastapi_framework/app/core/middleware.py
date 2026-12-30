@@ -63,9 +63,10 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if host_name not in cfg.ALLOWED_HOSTS:
             return _json(400, "Bad Request", request, request_id)
 
-        # 3. CORS Origin 白名单校验（非浏览器请求可不带 Origin，放行）
+        # 3. CORS Origin 校验：agent 协议面允许任意独立域名前端跨域对接，
+        #    其余路径仍走白名单（非浏览器请求可不带 Origin，放行）
         origin = request.headers.get("origin")
-        if origin and origin not in cfg.CORS_ALLOWED_ORIGINS:
+        if not cfg.allows_origin(origin, path):
             return _json(403, "Forbidden", request, request_id)
 
         # 4. 敏感路径拦截（未注册 URL 也统一 404，不泄露存在性）

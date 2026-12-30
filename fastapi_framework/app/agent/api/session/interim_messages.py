@@ -1,21 +1,18 @@
 # -*- coding: utf-8 -*-
-"""中途正式助手消息（协议 + 待裁决缓冲）。
+"""中途正式助手消息（临时展示 + 指导回执）。
 
 SSE 复用现有 thinking 通道，通过事件顶层 ``kind="assistant_message"`` 与
 可折叠的执行进度日志区分：
   - 普通 thinking：进度日志，前端进折叠面板；
   - assistant_message：独立、常显的助手正式消息，带 message_id / msg_kind / status。
 
-落记忆时机严格延后到「被收取」：
-  1. 执行中由某节点 LLM 明确收取进当前任务；
-  2. 轮末仍未裁决者转入后备队列，待 queue_arbiter 仲裁选中。
-两者之外只发前端、不写 ai_event / ai_memory，避免 LLM 提前召回看到未裁决内容。
+阶段产物（deliverable）仅作临时展示：发出即直接展示给用户，不写 ai_event / ai_memory，
+也不进入后备队列；本轮完整交付仍由终态 done.reply 给出，记忆按未中途吐出时一样写入。
 """
 
 from __future__ import annotations
 
 import copy
-import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -64,43 +61,6 @@ def make_interim_extra(
     return extra
 
 
-class PendingInterimStore:
-    """线程安全的本轮待裁决中途正式消息缓冲（仅内存，不落库）。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._items: List[Dict[str, Any]] = []
-
-    def add(self, item: Dict[str, Any]) -> Dict[str, Any]:
-        copied = copy.deepcopy(item)
-        with self._lock:
-            self._items.append(copied)
-        return copy.deepcopy(copied)
-
-    def snapshot(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            return copy.deepcopy(self._items)
-
-    def remove(self, message_ids: List[str]) -> List[Dict[str, Any]]:
-        ids = {str(x) for x in (message_ids or [])}
-        removed: List[Dict[str, Any]] = []
-        with self._lock:
-            kept: List[Dict[str, Any]] = []
-            for it in self._items:
-                if str(it.get("message_id")) in ids:
-                    removed.append(copy.deepcopy(it))
-                else:
-                    kept.append(it)
-            self._items = kept
-        return removed
-
-    def clear(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            items = copy.deepcopy(self._items)
-            self._items = []
-        return items
-
-
 TASK_ID_KEY = "task_id"
 
 
@@ -120,30 +80,11 @@ def get_task_id(stop_signal: Any) -> Optional[int]:
         return None
 
 
-def ensure_pending_interims(stop_signal: Any) -> Optional[PendingInterimStore]:
-    if not isinstance(stop_signal, dict):
-        return None
-    store = stop_signal.get("_pending_interim_messages")
-    if isinstance(store, PendingInterimStore):
-        return store
-    store = PendingInterimStore()
-    stop_signal["_pending_interim_messages"] = store
-    return store
-
-
-def get_pending_interims(stop_signal: Any) -> Optional[PendingInterimStore]:
-    if not isinstance(stop_signal, dict):
-        return None
-    store = stop_signal.get("_pending_interim_messages")
-    return store if isinstance(store, PendingInterimStore) else None
-
-
 __all__ = [
     "THINKING_EVENT", "ASSISTANT_MESSAGE_KIND",
     "MSG_DELIVERABLE", "MSG_GUIDANCE_ACK", "MSG_GUIDANCE_ADOPTED",
     "MSG_GUIDANCE_QUEUED", "MSG_CHITCHAT",
     "STATUS_RUNNING", "STATUS_DONE",
     "gen_interim_id", "make_interim_extra",
-    "PendingInterimStore", "ensure_pending_interims", "get_pending_interims",
     "TASK_ID_KEY", "set_task_id", "get_task_id",
 ]

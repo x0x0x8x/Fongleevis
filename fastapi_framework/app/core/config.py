@@ -13,12 +13,18 @@ class SecureDefaultConfig:
 
     SECRET_KEY = os.environ.get('SFA_SECRET_KEY', '')
     ADMIN_TOKEN = os.environ.get('SFA_ADMIN_TOKEN', '')
+    # 可选：配置后 /agent/*（除 /agent/health）要求 Authorization: Bearer <token>
+    AGENT_API_TOKEN = os.environ.get('SFA_AGENT_API_TOKEN', '')
 
     MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB 请求限长
 
     CORS_ALLOWED_ORIGINS = ['https://www.sweetmido.asia', 'https://shop.sweetmido.asia', 'http://localhost:5000', 'http://127.0.0.1:5000', 'http://localhost:5173']
     CORS_ALLOW_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']
     CORS_ALLOW_HEADERS = ['Authorization', 'Content-Type', 'X-Request-Id']
+    # 前端可插拔：agent 协议面（/agent 及其子路径）允许任意独立域名前端跨域对接，
+    # 其余站点路径仍沿用上面的 Origin 白名单。设 SFA_CORS_ALLOW_ALL=0 可收回。
+    CORS_ALLOW_ALL_ORIGINS = True
+    CORS_AGENT_PREFIXES = ('/agent',)
 
     COOKIE_SECURE = True  # SECURE cookie
     COOKIE_HTTPONLY = True
@@ -58,11 +64,36 @@ class SecureDefaultConfig:
         admin = os.environ.get('SFA_ADMIN_TOKEN')
         if admin:
             cls.ADMIN_TOKEN = admin
+        agent_token = os.environ.get('SFA_AGENT_API_TOKEN')
+        if agent_token is not None:
+            cls.AGENT_API_TOKEN = agent_token
         hosts = os.environ.get('SFA_ALLOWED_HOSTS')
         if hosts:
             cls.ALLOWED_HOSTS = [h.strip() for h in hosts.split(',')]
         if os.environ.get('SFA_REGISTRY_HOT_MOUNT') == '1':
             cls.REGISTRY_HOT_MOUNT = True
+        cors_all = (os.environ.get('SFA_CORS_ALLOW_ALL') or '').strip().lower()
+        if cors_all in ('0', 'false', 'no', 'off'):
+            cls.CORS_ALLOW_ALL_ORIGINS = False
+        elif cors_all in ('1', 'true', 'yes', 'on'):
+            cls.CORS_ALLOW_ALL_ORIGINS = True
+
+    @classmethod
+    def allows_origin(cls, origin: str, path: str = '') -> bool:
+        """协议面 Origin 判定（CORSMiddleware 与 SecurityMiddleware 共用同一口径）。
+
+        仅 CORS_AGENT_PREFIXES 下的请求在 CORS_ALLOW_ALL_ORIGINS=True 时放行任意
+        浏览器 Origin；其余路径仍要求命中 CORS_ALLOWED_ORIGINS。非浏览器请求无
+        Origin 头，一律放行。
+        """
+        if not origin:
+            return True
+        if origin in cls.CORS_ALLOWED_ORIGINS:
+            return True
+        if not cls.CORS_ALLOW_ALL_ORIGINS:
+            return False
+        p = '/' + (path or '').lstrip('/')
+        return any(p == pref or p.startswith(pref + '/') for pref in cls.CORS_AGENT_PREFIXES)
 
     @classmethod
     def validate(cls) -> None:

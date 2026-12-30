@@ -1,0 +1,255 @@
+<body>
+<div class="app">
+
+  <!-- ======================= 顶栏 ======================= -->
+  <header class="topbar">
+    <button class="icon-btn" id="btnRail" title="折叠会话栏">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 21.4c-1.9-3.4-2.6-7.9-1.2-13.4 1.5 5.5 1.6 10 .4 13.4Z" fill="#ffe6bd"/>
+        <path d="M12 21.4c-2.7-2.3-4.8-5.7-4.6-11.2 2.4 4.1 4 8.1 4.6 11.2Z" fill="#ffffff"/>
+        <path d="M12 21.4c2.7-2.4 5-5.6 4.8-10.6-2.4 4-4 7.8-4.8 10.6Z" fill="#b07a44"/>
+      </svg>
+      <span class="brand-txt">
+        <span class="brand-name">Fongleevis</span>
+        <span class="brand-sub">Agent Console</span>
+      </span>
+    </div>
+    <div class="topbar-div"></div>
+
+    <div class="crumb">
+      <span class="crumb-title" id="crumbTitle" title="点击重命名">未选择会话</span>
+      <span class="crumb-meta" id="crumbMeta"></span>
+    </div>
+
+    <div class="topbar-right">
+      <button class="status" id="statusPill" data-s="idle" title="后端健康状态">
+        <span class="dot"></span>
+        <span id="statusText">未连接</span>
+      </button>
+      <button class="icon-btn" id="btnInspect" title="折叠检视面板">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+      </button>
+      <button class="icon-btn" id="btnSettings" title="连接与偏好设置">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h8M16.5 7H20M4 12.5h3.5M12 12.5h8M4 18h10M18.5 18H20"/><circle cx="14" cy="7" r="2.2"/><circle cx="9.5" cy="12.5" r="2.2"/><circle cx="16" cy="18" r="2.2"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======================= 主区 ======================= -->
+  <div class="main" id="main">
+    <div class="drawer-mask" id="drawerMask"></div>
+
+    <!-- ---------- 左栏 ---------- -->
+    <aside class="rail" id="rail">
+      <div class="rail-head">
+        <button class="btn-new" id="btnNew">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          新建会话
+        </button>
+        <div class="search">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="searchInput" placeholder="搜索会话名称" spellcheck="false">
+        </div>
+      </div>
+      <div class="rail-list" id="railList">
+        <div class="rail-empty">尚无会话</div>
+      </div>
+    </aside>
+
+    <!-- ---------- 中栏 ---------- -->
+    <main class="stage">
+      <div class="stream" id="stream"></div>
+      <div class="composer-wrap">
+        <div class="composer" id="composer">
+          <div class="slash-pop" id="slashPop"></div>
+          <div class="attach-strip" id="attachStrip"></div>
+          <textarea id="input" rows="1" placeholder="描述你的任务…  （Enter 换行，Ctrl+Enter 发送）" spellcheck="false"></textarea>
+          <div class="model-pop hide" id="modelPop"></div>
+          <div class="composer-bar">
+            <button class="mini-btn" id="btnAttach" title="添加图片或文件">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M21 12.5 12.6 21a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>
+            </button>
+            <button class="mini-btn" id="btnQueue" title="把下一条消息加入本地队列">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/><path d="M18 16v6M15 19h6"/></svg>
+              <span id="queueLabel">排队 0</span>
+            </button>
+            <button class="mini-btn model-btn" id="modelChip" title="切换默认模型 / 管理 API Key">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v2M14 3v2M10 19v2M14 19v2M3 10h2M3 14h2M19 10h2M19 14h2"/></svg>
+              <span id="modelChipLabel">模型</span>
+            </button>
+            <div class="cbar-sep"></div>
+            <button class="send" id="btnSend" disabled>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M12 5l7 7-7 7"/></svg>
+              <span id="sendLabel">发送</span>
+            </button>
+          </div>
+        </div>
+        <div class="composer-hint" id="composerHint">
+          <kbd>Enter</kbd> 换行 · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 发送 · 运行中发送 = 中途指导
+        </div>
+      </div>
+    </main>
+
+    <!-- ---------- 右栏 ---------- -->
+    <aside class="inspect" id="inspect">
+      <div class="insp-grip" id="inspGrip" title="拖动调整宽度 · 双击复位"></div>
+      <div class="insp-tabs">
+        <button class="insp-tab on" data-pane="tree">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 4v9a4 4 0 0 0 4 4h4"/><rect x="2.5" y="2" width="5" height="4" rx="1"/><rect x="16.5" y="13" width="5" height="4" rx="1"/><rect x="16.5" y="19.5" width="5" height="3" rx="1"/></svg>
+          任务树 <span class="badge" id="badgeTree">0</span>
+        </button>
+        <button class="insp-tab" data-pane="memory">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M8.2 10.8 15.8 8M8.2 13.2 15.8 16"/></svg>
+          记忆
+        </button>
+        <button class="insp-tab" data-pane="skills">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M9 3v4M15 3v4"/><path d="M6 7h12v5a6 6 0 0 1-12 0V7Z"/><path d="M12 18v3"/></svg>
+          技能
+        </button>
+        <button class="insp-tab" data-pane="config">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/></svg>
+          配置
+        </button>
+      </div>
+      <div class="insp-body">
+
+        <!-- 任务树 -->
+        <div class="insp-pane on" id="pane-tree">
+          <div class="sec">
+            <div class="sec-h">当前运行
+              <span class="r">
+                <span class="segmini" id="treeSeg">
+                  <button data-mode="list" class="on" title="紧凑列表">简约</button>
+                  <button data-mode="graph" title="图形化任务树">图谱</button>
+                </span>
+                <button id="treeClear" title="清空"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+              </span>
+            </div>
+            <div id="treeRoot"><div class="empty-mini">尚未产生任务树<br><span style="color:var(--dim-3)">发起一条任务后，这里会按层展开执行节点</span></div></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">进度</div>
+            <div class="kv" id="runtimeKv">
+              <div class="kv-row"><span class="kv-k">阶段</span><span class="kv-v" id="rtStage">未开始</span></div>
+              <div class="kv-row"><span class="kv-k">深度</span><span class="kv-v" id="rtDepth">L1</span></div>
+              <div class="kv-row"><span class="kv-k">进度</span><span class="kv-v" id="rtPercent">0%</span></div>
+              <div class="kv-row"><span class="kv-k">工具调用</span><span class="kv-v" id="rtTools">0</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 记忆 -->
+        <div class="insp-pane" id="pane-memory">
+          <div class="sec">
+            <div class="sec-h">记忆空间
+              <span class="r">
+                <span class="mem-warm" id="memWarm" title="本地向量模型预热状态">—</span>
+                <button id="memRefresh" title="刷新"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+              </span>
+            </div>
+            <div id="memSpaces"><div class="empty-mini">点击刷新加载记忆空间</div></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">本会话记忆
+              <span class="r">
+                <span class="mem-warm" id="memSessionCount"></span>
+                <button id="memSessionClear" title="清空本会话记忆"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+                <button id="memSessionLoad" title="刷新"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+              </span>
+            </div>
+            <div id="memSession"><div class="empty-mini">选择会话后查看</div></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">记忆内容
+              <span class="r">
+                <button id="memExport" title="导出记忆库"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 20h16"/></svg></button>
+                <button id="memImport" title="导入记忆库"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 20h16"/></svg></button>
+              </span>
+            </div>
+            <div class="mem-delnote">删除口径：记忆点按所属「问/答最小成对区间」原子删除（含原文与衍生记忆）；事件删除含整条原文与全部记忆点。不提供只删记忆点、留下原文的操作。</div>
+            <div id="memTimeline" style="margin-top:8px"><div class="empty-mini">选择空间后查看</div></div>
+            <div style="display:flex;gap:6px;margin-top:9px">
+              <button class="btn-sm" id="memPrev">上一页</button>
+              <button class="btn-sm" id="memNext">下一页</button>
+              <span style="margin-left:auto;font-size:10.5px;color:var(--dim-3);align-self:center" id="memPageInfo"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 技能 -->
+        <div class="insp-pane" id="pane-skills">
+          <div class="sec">
+            <div class="sec-h">动态技能<span class="sec-sub">已装载可卸载 · 未装载仅为配置项</span>
+              <span class="r"><button id="skillAdd" title="加载动态技能（绝对路径）"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><button id="skillRefresh" title="刷新"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button></span>
+            </div>
+            <div id="skillDyn"><div class="empty-mini">刷新以加载技能列表</div></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">基础技能<span class="sec-sub">只读 · 改 enabled 需重启</span></div>
+            <div id="skillBase"><div class="empty-mini">—</div></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">MCP 技能<span class="sec-sub">只读 · 随服务启动</span></div>
+            <div id="skillMcp"><div class="empty-mini">—</div></div>
+          </div>
+        </div>
+
+        <!-- 配置 -->
+        <div class="insp-pane" id="pane-config">
+          <div class="sec">
+            <div class="sec-h">配置守卫
+              <span class="r"><button id="cfgReload" title="重新读取"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button></span>
+            </div>
+            <div class="kv" id="guardKv">
+              <div class="kv-row"><span class="kv-k">状态</span><span class="kv-v" id="guardState">正常</span></div>
+              <div class="kv-row"><span class="kv-k">上次扫描</span><span class="kv-v" id="guardScan">未扫描</span></div>
+              <div class="kv-row"><span class="kv-k">问题数</span><span class="kv-v" id="guardIssues">0</span></div>
+            </div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">常用配置</div>
+            <div id="cfgQuick"></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">默认模型</div>
+            <div class="cfg-model">
+              <select id="modelSelect"></select>
+              <button class="btn-sm pri" id="modelSave">应用</button>
+            </div>
+            <div class="hint">新会话使用的默认模型，取值须是下方「模型列表」里的模型 ID</div>
+            <div class="hint hide" id="modelOvTip"></div>
+          </div>
+          <div class="sec">
+            <div class="sec-h">参数
+              <span class="r">
+                <span class="cfg-dirty" id="cfgDirty"></span>
+                <button id="cfgJsonBtn" title="切换 JSON 视图">JSON</button>
+                <button id="cfgReload2" title="重新加载"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+              </span>
+            </div>
+            <div id="cfgForm"><div class="empty-mini">打开面板后加载</div></div>
+            <div class="cfg-box hide" id="cfgJsonBox">
+              <textarea id="cfgText" spellcheck="false" placeholder="{ }"></textarea>
+            </div>
+            <div class="cfg-actions">
+              <button class="btn-sm pri" id="cfgSave">保存到后端</button>
+              <button class="btn-sm" id="cfgReset">恢复默认</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- ======================= 模态层 ======================= -->
+<div class="layer" id="layer"><div class="layer-mask" id="layerMask"></div><div id="dialogHost"></div></div>
+<div class="toasts" id="toasts"></div>
+<input type="file" id="filePicker" multiple style="display:none">
+<input type="file" id="dbPicker" accept=".db,.sqlite,.sqlite3,.bin" style="display:none">
+
+<script>
